@@ -98,7 +98,7 @@ With `σ` the rms of the sample, the function sets:
 - the width: a provisional histogram of `|f|` (4096 linear bins on `[-x_max, x_max]`, smoothed over 17
   bins) gives the peak `x^*` of `|x|^{p_{\\max}} P(|x|)` and the width `Δ` of the region around it where this
   function is at least half its peak value. For `:linear`, the bin width is `Δ/\\mathrm{bins\\_per\\_peak}`
-  and `n = 2\\lceil x_{\\max}/(2 w)\\rceil` (even, at least 2), capped at `n_max`. For `:log`, the bins per
+  and `n = 2\\lceil x_{\\max}/w\\rceil` (even, at least 2; `LinearBins(n, x_max)` spans `[-x_max, x_max]`), capped at `n_max`. For `:log`, the bins per
   decade are `\\mathrm{bins\\_per\\_peak}/\\log_{10}(x_{hi}/x_{lo})` for the peak region `[x_{lo}, x_{hi}]`
   (`x_lo ≥ x_min`), and `n` the positive bins of the decades `\\log_{10}(x_{\\max}/x_{\\min})`, capped so that
   the `2n + 1` bins stay at most `n_max`;
@@ -110,7 +110,7 @@ A field with `max|f| = 0` gets `LinearBins(2, 1)` (or `LogBins(1, 0.5, 1)`) and 
 
 The function returns `(path, bins, l, report)`: the path of the file (or `nothing`), the bins as a
 `Dict{Symbol,Vector{StatBins}}`, the separations (`Float64`) and a vector of `NamedTuple`s
-`(observable, l, sigma, max_abs, x_peak, peak_resolved, n_bins, expected_outer)` with
+`(observable, l, sigma, max_abs, x_peak, peak_width, peak_resolved, n_bins, expected_outer)`, where `peak_width` is `Δ`, with
 `expected_outer = (c_-, c_+)`. `peak_resolved` is `false` when the half-peak region reaches the largest
 sample value: the sample then does not converge the moment of order `p_max`, and the width of the peak, so
 `n`, follows from the smoothing of the provisional histogram. With
@@ -156,6 +156,7 @@ function estimate_bins(outdir; snapshots = 3, observables = keys(default_moments
     # Edges per (observable, separation).
     bins = Dict(name => Vector{StatBins}(undef, n_l_used) for name in names)
     x_peak = fill(NaN, n_obs, n_l_used)
+    peak_width = fill(NaN, n_obs, n_l_used)
     resolved = falses(n_obs, n_l_used)
     for k in 1:n_obs, li in 1:n_l_used
         name = names[k]
@@ -170,9 +171,10 @@ function estimate_bins(outdir; snapshots = 3, observables = keys(default_moments
         w = x_max[k, li] / h
         x_peak[k, li], x_lo, x_hi = peak_of_moment_density(c_abs, w, Float64(p_max))
         resolved[k, li] = x_hi < max_abs[k, li]
+        peak_width[k, li] = x_hi - x_lo
         if kind === :linear
             width = (x_hi - x_lo) / bins_per_peak
-            n = 2 * ceil(Int, min(x_max[k, li] / width, n_max) / 2)
+            n = 2 * ceil(Int, min(2 * x_max[k, li] / width, n_max) / 2)
             bins[name][li] = LinearBins(clamp(n, 2, 2 * (n_max ÷ 2)), x_max[k, li])
         else
             x_min = x_min_factor * σ[k, li]
@@ -196,6 +198,7 @@ function estimate_bins(outdir; snapshots = 3, observables = keys(default_moments
         first_bin, last_bin = findfirst(>(0), c), findlast(>(0), c)
         outer = first_bin === nothing ? (0.0, 0.0) : (c[first_bin] * scale, c[last_bin] * scale)
         (observable = names[k], l = sw.l[li], sigma = σ[k, li], max_abs = max_abs[k, li], x_peak = x_peak[k, li],
+         peak_width = peak_width[k, li],
          peak_resolved = resolved[k, li], n_bins = bin_count(bins[names[k]][li]), expected_outer = outer)
     end
     report = vec(permutedims(report))

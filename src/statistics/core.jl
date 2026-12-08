@@ -202,7 +202,8 @@ function StatisticsWorkspace(grid::Grid{T}; p = default_moments(), l = nothing, 
     slots = ObservableSlot[]
     n_slots, n_fields, n_terms_max = 0, 0, 0
     for (k, (name, o)) in enumerate(orders)
-        edges = map(bin_edges, observable_bins(table, name, length(ms)))
+        # Edges rounded to T and back, so the stored edges are the edges that the kernels bin with.
+        edges = map(b -> Float64.(T.(bin_edges(b))), observable_bins(table, name, length(ms)))
         device_edges = map(edges) do e
             eT = T.(e)
             all(k -> eT[k] < eT[k + 1], 1:(length(eT) - 1)) ||

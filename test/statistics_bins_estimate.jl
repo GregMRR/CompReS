@@ -129,6 +129,17 @@ function run_tests(backend)
                 @test read_bins(joinpath(outdir, "capped.toml")).bins[:du_par][1].n == 10
             end
 
+            @testset "linear bin width resolves the peak with bins_per_peak bins" begin
+                r = estimate_bins(outdir; l = L, p_max = 4, n_samples = 10, bins_per_peak = 20, n_max = 10^6,
+                                  out = "width.toml", device = backend, verbose = false)
+                for e in r.report
+                    b = r.bins[e.observable][findfirst(==(e.l), r.l)]
+                    w = e.peak_width / 20
+                    @test b.n == 2 * ceil(Int, b.x_max / w)
+                    @test 2 * b.x_max / b.n <= w
+                end
+            end
+
             @testset "log bins" begin
                 r = estimate_bins(outdir; l = L, p_max = 6, n_samples = 10, kind = :log, x_min_factor = 1e-2,
                                   n_max = 101, out = "log.toml", device = backend, verbose = false)
