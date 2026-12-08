@@ -16,16 +16,24 @@ Items with a specification, ready to implement. Format:
 - Accept: <checks, each with its tier: blocking, non-blocking, user, benchmark, docs>.
 ```
 
-(empty)
+### Increment and circulation statistics
+- Goal: moments and PDFs of the parallel and transverse velocity increments and of the circulation over log-spaced separations, gathered during a run (`STATISTICS` output class, on the stepper device or on the CPU while the GPU steps) or from saved snapshots (`gather_statistics`), with the same core; light, medium and heavy storage, restart with a run identity, live plots of `x^p P(x)` and a CPU-or-GPU benchmark.
+- Read: ADR-0009, 0022, 0024, 0027, 0029, 0030, 0031; plan: `design/plans/statistics.md`.
+- Accept: see the plan, section "Acceptance checks" (blocking, non-blocking, user, benchmark, docs).
 
 ## Ideas
 
 Items without a specification. Each names the cost or defect, the proposed change, and its source. An item moves to **Next** when the user specifies it.
 
-### Intermittency analysis
-- Defect: the solver has no analysis of the FIELDS snapshots, which is the purpose of the project.
-- Change: specify with the user (increments, structure functions, increment PDFs, their dependence on the Mach number), then implement an offline module on FIELDS snapshots. Plotting stays in `ext/` (ADR-0012).
-- Source: the user postponed it (WP-18 of the build roadmap) on 2026-11-20.
+### Compressible statistics observables
+- Defect: the statistics module (`design/plans/statistics.md`) uses the plain velocity `u` in both models; compressible intermittency studies also use density-weighted increments, such as those of `ρ^{1/3} u`.
+- Change: add nonlinear observables through `observable_field!`.
+- Source: grilling of the statistics module, 2026-12-08.
+
+### Angle-averaged increments
+- Cost: the statistics pool only the `x` and `y` directions; the full angle average is closer to isotropic statistics.
+- Change: add more directions, for example lattice vectors `(1, 1)` and `(1, −1)` with `l` multiples of `√2 Δx`.
+- Source: grilling of the statistics module, 2026-12-08.
 
 ### Store the forced wavevectors in the snapshot
 - Defect: an upscaling restart cannot detect a forcing support with the same type and mode count but other wavevectors; the saved forcing state then loads onto other modes without a warning (ADR-0031).
