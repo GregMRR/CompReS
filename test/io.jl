@@ -239,6 +239,44 @@ function run_tests(backend)
             end
         end
 
+        @testset "read_velocity! and snapshot_grid: one Fourier mode, N = 8: $T" for T in (Float64, Float32)
+            mode_fields = (ux = spectral_modes(8, T, [(1, 2) => Complex{T}(0.3, 0.1), (0, 1) => Complex{T}(0.2, -0.4)]),
+                           uy = spectral_modes(8, T, [(1, 2) => Complex{T}(-0.15, -0.05)]))
+            _, problem, state, ws = unforced_setup(backend, T, 8, mode_fields)
+            mktempdir() do dir
+                path = write_snapshot(dir, 0, state, problem, ws)
+                # The grid of the snapshot attributes, without a Problem.
+                g = snapshot_grid(path; backend)
+                @test g isa Grid{T} && (g.Nx, g.Ny) == (8, 8) && g.Lx ≈ 2π && g.Ly ≈ 2π
+                @test g.backend == backend && Array(g.truncation) == Array(problem.grid.truncation)
+                fields = (ux = KernelAbstractions.zeros(backend, Complex{T}, 5, 8),
+                          uy = KernelAbstractions.zeros(backend, Complex{T}, 5, 8))
+                buffer = KernelAbstractions.zeros(backend, T, 8, 8)
+                @test read_velocity!(fields, g, Transforms(g), buffer, path) === fields
+                for name in (:ux, :uy)
+                    expected = mode_fields[name]
+                    @test maximum(abs, Array(fields[name]) .- expected) <= 10 * eps(T) * maximum(abs, expected)
+                end
+                # read_snapshot! uses the same code: the fields are identical.
+                _, problem2, state2, ws2 = unforced_setup(backend, T, 8, nothing)
+                read_snapshot!(state2, problem2, ws2, path)
+                @test Array(state2.fields.ux) == Array(fields.ux) && Array(state2.fields.uy) == Array(fields.uy)
+                # Another grid size throws.
+                g16 = Grid(; Lx = 2π, Ly = 2π, Nx = 16, Ny = 16, T, backend)
+                @test_throws ArgumentError read_velocity!((ux = KernelAbstractions.zeros(backend, Complex{T}, 9, 16),
+                                                           uy = KernelAbstractions.zeros(backend, Complex{T}, 9, 16)),
+                                                          g16, Transforms(g16), KernelAbstractions.zeros(backend, T, 16, 16), path)
+            end
+        end
+
+        @testset "read_run_id" begin
+            g, problem, state, ws = setup(backend, Float64)
+            mktempdir() do dir
+                @test read_run_id(write_snapshot(dir, 0, state, problem, ws)) === nothing
+                @test read_run_id(write_snapshot(dir, 1, state, problem, ws; run = (; run_id = "abc"))) == "abc"
+            end
+        end
+
         @testset "upscaling: guards and forcing mismatch" begin
             T = Float64
             g, problem, state, ws = setup(backend, T)

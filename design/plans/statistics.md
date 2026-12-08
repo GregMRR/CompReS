@@ -28,8 +28,8 @@ The multiplier is evaluated on the real-FFT layout. The separation is `l = m Δx
 
 - `abstract type StatObservable end`; one singleton subtype per observable.
 - `directions(obs) -> Tuple` of direction symbols.
-- `multipliers(obs, i, j, m, grid, dir) -> (m_x, m_y)`, scalar functions of type `Complex{T}`, evaluated inside one kernel. `i ≥ 0` and signed `j` are the integer mode indices, and `m = l/Δx` is the integer separation. The helper `phase(i, m, N) = cispi(2 mod(i m, N) / N)` gives the exact phase factor `e^{ikl}`; the wavenumbers are `k_x = 2π i / L_x`, `k_y = 2π j / L_y`.
-- `observable_field!(out, obs, fields, l, dir, sw)`: the general method, which writes the real field to `out`. Its default method applies `multipliers` and the inverse FFT. A nonlinear observable (for example one with the density) overrides it.
+- `multipliers(obs, i, j, m, geom, dir) -> (m_x, m_y)`, scalar functions of type `Complex{T}`, evaluated inside one kernel. `geom` is the isbits tuple `(; Lx, Ly, Nx, Ny)` and `dir` is `Val(:x)`, `Val(:y)` or `Val(:none)`, because a GPU kernel takes neither a `Grid` nor a `Symbol`. `i ≥ 0` and signed `j` are the integer mode indices, and `m = l/Δx` is the integer separation. The helper `phase(T, i, m, N) = cispi(2 mod(i m, N) / N)` gives the exact phase factor `e^{ikl}` in type `T`; `phase_minus_one(T, i, m, N)` gives `e^{ikl} − 1` without cancellation; the wavenumbers are `k_x = 2π i / L_x`, `k_y = 2π j / L_y`.
+- `observable_field!(out, obs, fields, m, dir, sw)` (integer separation `m = l/Δx`): the general method, which writes the real field to `out`. Its default method applies `multipliers` and the inverse FFT. A nonlinear observable (for example one with the density) overrides it.
 - `register_observable!(name, obs)`.
 
 A new linear observable needs one subtype, `directions`, `multipliers` and `register_observable!`.

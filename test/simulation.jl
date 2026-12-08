@@ -269,10 +269,98 @@ function run_tests(backend)
                 run!(resumed; t_end = 3n * Δt)
                 params = TOML.parsefile(joinpath(fine_dir, "params.toml"))["run"]
                 @test params["upscaled_from"] == source && params["upscaled_from_Nx"] == 16
+                # The upscaling restart creates a new run_id; a plain restart keeps it.
+                @test fine.run_id != coarse.run_id && resumed.run_id == fine.run_id
+                @test read_run_id(joinpath(fine_dir, "global.nc")) == fine.run_id
                 # A new run clears it.
                 fresh = fine_simulation(joinpath(dir, "fresh"))
                 run!(fresh; t_end = Δt)
                 @test !haskey(TOML.parsefile(joinpath(dir, "fresh", "params.toml"))["run"], "upscaled_from")
+            end
+        end
+
+        @testset "run identity: new run, restart, set_initial_condition!" begin
+            Δt = 0.005
+            outputs = (GLOBAL = Output(period = Δt), SPECTRAL = Output(period = 2Δt), FIELDS = Output(period = 2Δt))
+            mktempdir() do dir
+                sim = forced_simulation(backend, Float64, dir; Δt, outputs)
+                id = sim.run_id
+                @test id isa String && length(id) == 36
+                run!(sim; t_end = 4Δt)
+                # params.toml, every NetCDF file and every snapshot carry the run_id.
+                @test TOML.parsefile(joinpath(dir, "params.toml"))["run"]["run_id"] == id
+                files = [joinpath(dir, "global.nc"); joinpath(dir, "spectral.nc"); joinpath.(dir, "fields", snapshots(dir))]
+                @test all(file -> NCDataset(ds -> ds.attrib["run_run_id"], file) == id, files)
+                @test all(file -> read_run_id(file) == id, files)
+                # A plain restart keeps it, also in the files of the continued run.
+                resumed = forced_simulation(backend, Float64, dir; Δt, outputs)
+                @test resumed.run_id != id
+                restart!(resumed, joinpath(dir, "fields", "snap_000001.nc"))
+                @test resumed.run_id == id
+                run!(resumed; t_end = 6Δt)
+                @test read_run_id(joinpath(dir, "fields", "snap_000003.nc")) == id
+                @test read_run_id(joinpath(dir, "global.nc")) == id
+                # set_initial_condition! starts a new run with a new run_id.
+                set_initial_condition!(resumed, random_velocity(resumed.grid; spectrum = SPECTRUM, E_kin = 0.5, seed = 2))
+                @test resumed.run_id != id
+                # A snapshot without run_id (older run): a warning and a new run_id.
+                old = joinpath(dir, "old.nc")
+                cp(joinpath(dir, "fields", "snap_000001.nc"), old)
+                NCDataset(ds -> delete!(ds.attrib, "run_run_id"), old, "a")
+                @test read_run_id(old) === nothing
+                legacy = forced_simulation(backend, Float64, joinpath(dir, "legacy"); Δt, outputs)
+                before = legacy.run_id
+                @test_logs (:warn, r"run_id") restart!(legacy, old)
+                @test legacy.run_id != before && legacy.run_id != id && length(legacy.run_id) == 36
+            end
+        end
+
+        @testset "final snapshot at t_end when needs_final_snapshot" begin
+            Δt = 0.005
+            # Without STATISTICS, no final snapshot: the predicate is false.
+            mktempdir() do dir
+                sim = forced_simulation(backend, Float64, dir; Δt, outputs = (GLOBAL = Output(period = Δt),))
+                @test !CompReS.needs_final_snapshot(sim)
+                run!(sim; t_end = 3Δt)
+                @test isempty(snapshots(dir))
+            end
+            # A temporary method makes the predicate true, as a STATISTICS output will.
+            @eval CompReS.needs_final_snapshot(::CompReS.Simulation{Float64}) = true
+            try
+                mktempdir() do dir
+                    sim = forced_simulation(backend, Float64, dir; Δt, outputs = (GLOBAL = Output(period = Δt),))
+                    Base.invokelatest(run!, sim; t_end = 3Δt)
+                    @test snapshots(dir) == ["snap_000000.nc"]
+                    NCDataset(ds -> (@test ds["n"][] == 3), joinpath(dir, "fields", "snap_000000.nc"))
+                    # A second segment continues the numbering.
+                    Base.invokelatest(run!, sim; t_end = 5Δt)
+                    @test snapshots(dir) == ["snap_000000.nc", "snap_000001.nc"]
+                    NCDataset(ds -> (@test ds["n"][] == 5), joinpath(dir, "fields", "snap_000001.nc"))
+                end
+                mktempdir() do dir
+                    # The last step has a FIELDS snapshot already: no second one.
+                    sim = forced_simulation(backend, Float64, dir; Δt, outputs = (FIELDS = Output(period = 2Δt),))
+                    Base.invokelatest(run!, sim; t_end = 4Δt)
+                    @test snapshots(dir) == ["snap_000000.nc", "snap_000001.nc", "snap_000002.nc"]
+                    NCDataset(ds -> (@test ds["n"][] == 4), joinpath(dir, "fields", "snap_000002.nc"))
+                end
+            finally
+                Base.delete_method(which(CompReS.needs_final_snapshot, (CompReS.Simulation{Float64},)))
+            end
+            @test which(CompReS.needs_final_snapshot, (CompReS.Simulation{Float64},)).sig == Tuple{typeof(CompReS.needs_final_snapshot),CompReS.Simulation}
+        end
+
+        @testset "run_files lists the statistics files" begin
+            mktempdir() do dir
+                sim = forced_simulation(backend, Float64, dir)
+                names = ["statistics.nc", "statistics_live.nc", "statistics_live.nc.tmp"]
+                @test isempty(CompReS.run_files(sim))
+                foreach(name -> touch(joinpath(dir, name)), names)
+                @test sort!(basename.(CompReS.run_files(sim))) == names
+                # A new run rejects the outdir unless overwrite = true, which deletes them.
+                @test_throws ArgumentError run!(sim; t_end = 0.01)
+                run!(forced_simulation(backend, Float64, dir; overwrite = true); t_end = 0.01)
+                @test !any(name -> isfile(joinpath(dir, name)), names)
             end
         end
 

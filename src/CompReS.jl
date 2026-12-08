@@ -15,6 +15,7 @@ using Random: Xoshiro, randn!
 using NCDatasets: NCDataset, defDim, defVar, dimnames, sync
 using TimerOutputs: TimerOutput, @timeit, print_timer, reset_timer!
 using TOML: TOML
+using UUIDs: uuid4
 
 export CPU
 
@@ -58,9 +59,17 @@ export RungeKuttaScheme, Euler, RK2, SSPRK3, RK4, step!
 include("balanced_density.jl")
 export balanced_density
 
+include("statistics/observables.jl")
+include("statistics/bins.jl")
+include("statistics/core.jl")
+export StatObservable, ParallelIncrement, TransverseIncrement, Circulation, directions, multipliers,
+    observable_field!, register_observable!, StatBins, LinearBins, LogBins, ExplicitBins, bin_edges, separations,
+    StatisticsWorkspace, StatisticsAccumulator, ObservableAccumulator, sample_statistics!
+
 include("io.jl")
 export Output, selected_diagnostics, parameters, write_parameters, open_global, write_global!, open_spectral,
     write_spectral!, write_snapshot, read_snapshot!
+export read_velocity!, snapshot_grid, read_run_id
 
 include("simulation.jl")
 export Simulation, set_initial_condition!, run!, restart!

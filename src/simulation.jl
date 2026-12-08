@@ -40,7 +40,9 @@ unknown output class or diagnostic name, a compressive forcing with the incompre
 forced run uses [`Euler`](@ref) or [`RK2`](@ref): both are unstable on undamped oscillating modes.
 
 The fields that a user reads are `grid`, `problem` (the [`Problem`](@ref)), `state` (the [`State`](@ref)),
-`workspace` (the [`Workspace`](@ref)), `Δt`, `C_stop` and `cfl`, the CFL number of the last check.
+`workspace` (the [`Workspace`](@ref)), `Δt`, `C_stop`, `cfl`, the CFL number of the last check, and
+`run_id`, the run identity: a UUID string that every output file carries as the attribute `run_run_id`
+([`read_run_id`](@ref)). The constructor and [`set_initial_condition!`](@ref) create a new one.
 """
 mutable struct Simulation{T<:AbstractFloat,G<:Grid,P<:Problem,S<:State,W<:Workspace,O<:NamedTuple,D<:NamedTuple}
     const grid::G
@@ -63,7 +65,11 @@ mutable struct Simulation{T<:AbstractFloat,G<:Grid,P<:Problem,S<:State,W<:Worksp
     snapshot_step::Int
     log_position::Int
     upscaled_from::Union{Nothing,NamedTuple}
+    run_id::String
 end
+
+# A new run identity: a random UUID as a string, the attribute `run_run_id` of every output file.
+new_run_id() = string(uuid4())
 
 # Spectral fields of the state at rest: zero velocity and, compressible model only, ρ = 1.
 zero_velocity(grid::Grid{T}) where {T} =
@@ -111,18 +117,19 @@ function Simulation(grid::Grid{T}, model; forcing = NoForcing(), scheme::RungeKu
     classes = filter(class -> haskey(outputs, class), (:GLOBAL, :SPECTRAL))
     diagnostics = NamedTuple{classes}(map(class -> selected_diagnostics(outputs[class], class, problem.model), classes))
     return Simulation(grid, problem, state, ws, T(Δt), outputs, diagnostics, String(outdir), Float64(max_walltime),
-                      Int(n_check), T(C_stop), profile, overwrite, timer, T(NaN), true, 0, -1, 0, nothing)
+                      Int(n_check), T(C_stop), profile, overwrite, timer, T(NaN), true, 0, -1, 0, nothing,
+                      new_run_id())
 end
 
 """
     set_initial_condition!(sim::Simulation, fields::NamedTuple) -> sim
 
 Copy the spectral `fields` into the state of `sim` and set `t = 0` and `n = 0`; [`run!`](@ref) then starts a
-new run. `fields` holds `ux` and `uy` and, compressible model only, optionally `rho`; without `rho` the
-density is uniform, ``\\rho = 1``. The initial-condition functions return such fields, for example
-[`random_velocity`](@ref); `merge` combines a velocity with a density. The function throws an
-`ArgumentError` for a missing velocity component, a field that the model does not evolve, or a field of
-another size.
+new run, with a new run identity `run_id`. `fields` holds `ux` and `uy` and, compressible model only,
+optionally `rho`; without `rho` the density is uniform, ``\\rho = 1``. The initial-condition functions return
+such fields, for example [`random_velocity`](@ref); `merge` combines a velocity with a density. The function
+throws an `ArgumentError` for a missing velocity component, a field that the model does not evolve, or a
+field of another size.
 """
 function set_initial_condition!(sim::Simulation, fields::NamedTuple)
     names = keys(sim.state.fields)
@@ -141,6 +148,7 @@ function set_initial_condition!(sim::Simulation, fields::NamedTuple)
     sim.new_run = true
     sim.next_snapshot = 0
     sim.upscaled_from = nothing
+    sim.run_id = new_run_id()
     return sim
 end
 
@@ -161,12 +169,24 @@ from the snapshot. The run parameters of every output file get `upscaled_from` (
 snapshot), `upscaled_from_Nx` and `upscaled_from_Ny`; a later restart from a snapshot of the upscaled run
 keeps them. The function throws an `ArgumentError` when `sim.outdir` holds a NetCDF file of another grid
 size.
+
+**Run identity.** A plain restart reads `run_id` from the snapshot ([`read_run_id`](@ref)) and keeps it. An
+upscaling restart creates a new one. A snapshot without `run_id` (a run before the run identity existed)
+makes the restart create a new one, with a warning.
 """
 function restart!(sim::Simulation, path; upscale::Bool = false)
     upscale && check_outdir_grid(sim)
     read_snapshot!(sim.state, sim.problem, sim.workspace, path; upscale)
     NCDataset(path) do ds
         sim.next_snapshot = Int(ds.attrib["snapshot_index"]) + 1
+        if upscale
+            sim.run_id = new_run_id()
+        elseif haskey(ds.attrib, "run_run_id")
+            sim.run_id = String(ds.attrib["run_run_id"])
+        else
+            sim.run_id = new_run_id()
+            @warn "the snapshot $path has no run_id; the continued run gets the new run_id $(sim.run_id)"
+        end
         sim.upscaled_from = upscale ?
             (upscaled_from = abspath(path), upscaled_from_Nx = Int(ds.attrib["grid_Nx"]),
              upscaled_from_Ny = Int(ds.attrib["grid_Ny"])) :
@@ -236,9 +256,9 @@ end
 (d::TimedDiagnostic)(state, problem, ws) = @timeit d.timer d.label d.diagnostic(state, problem, ws)
 
 # The driver settings written to params.toml and to the attributes of every file (ADR-0024), with the source
-# of an upscaling restart (ADR-0031).
+# of an upscaling restart (ADR-0031) and the run identity.
 run_parameters(sim::Simulation) =
-    (; scheme = string(nameof(typeof(sim.workspace.stepper.scheme))),
+    (; run_id = sim.run_id, scheme = string(nameof(typeof(sim.workspace.stepper.scheme))),
      integrating_factor = sim.workspace.stepper.integrating_factor, Δt = sim.Δt, n_check = sim.n_check,
      C_stop = sim.C_stop, max_walltime = sim.max_walltime, profile = sim.profile,
      (Symbol(class, "_period") => output.period for (class, output) in pairs(sim.outputs))...,
@@ -250,7 +270,8 @@ class_path(sim, class) = joinpath(sim.outdir, class === :GLOBAL ? "global.nc" : 
 
 # Output files of a run in outdir: the files that a new run would overwrite.
 function run_files(sim)
-    files = filter(isfile, [class_path(sim, :GLOBAL), class_path(sim, :SPECTRAL), log_path(sim)])
+    files = filter(isfile, [class_path(sim, :GLOBAL), class_path(sim, :SPECTRAL), log_path(sim),
+                            joinpath.(sim.outdir, ["statistics.nc", "statistics_live.nc", "statistics_live.nc.tmp"])...])
     isdir(fields_dir(sim)) &&
         append!(files, joinpath.(fields_dir(sim), filter(startswith("snap_"), readdir(fields_dir(sim)))))
     return files
@@ -341,8 +362,8 @@ number of [`Simulation`](@ref) at most `C_stop`. On a failure, `run!` writes a s
 and throws an `ErrorException` that names the failure.
 
 **Walltime.** After each step, and at ``t_0``, a wall-clock time since the call of at least `max_walltime`
-writes a snapshot and ends the call normally. Neither stop writes a second snapshot of a step that FIELDS has
-just sampled.
+writes a snapshot and ends the call normally. A run with a STATISTICS output also writes a snapshot when it
+reaches `t_end`. No stop writes a second snapshot of a step that FIELDS has just sampled.
 
 **Files of a run.** After [`set_initial_condition!`](@ref) (or at rest), `run!` starts a new run: it creates
 the files, and it throws an `ArgumentError` when `outdir` holds the files of another run, unless
@@ -404,6 +425,8 @@ function run!(sim::Simulation{T}; t_end::Real) where {T}
             stop = "max_walltime = $(sim.max_walltime) s reached"
             sim.snapshot_step == state.n || write_snapshot!(sim, segment)
             @info "run! stopped at the walltime limit at t = $(state.t), n = $(state.n)"
+        elseif needs_final_snapshot(sim) && sim.snapshot_step != state.n
+            write_snapshot!(sim, segment)
         end
     catch e
         stop = "error: $(sprint(showerror, e))"
@@ -414,6 +437,10 @@ function run!(sim::Simulation{T}; t_end::Real) where {T}
     end
     return sim
 end
+
+# Whether run! writes a snapshot of the last step when it reaches t_end: a run with a STATISTICS output
+# continues from that snapshot (design/plans/statistics.md, "Final snapshot").
+needs_final_snapshot(sim::Simulation) = haskey(sim.outputs, :STATISTICS)
 
 # Index of the period multiple jP that the step at time t has reached, with the step nearest to jP counted as
 # reaching it.

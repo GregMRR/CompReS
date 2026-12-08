@@ -159,3 +159,36 @@ The per-run record of wall-clock timings of the solver tasks.
 **Plotting extension**:
 A package extension that adds the methods of the plotting functions for one plotting library: `CompReSMakieExt` (Makie, through CairoMakie or GLMakie) or `CompReSPlotsExt` (Plots). The keyword `library = :Makie` or `:Plots` selects it.
 _Avoid_: backend (reserved for the compute device)
+
+## Statistics
+
+**Observable**:
+A real field computed from the velocity at a separation `l` and a direction: the parallel increment, the transverse increment or the circulation. The statistics module registers observables with `register_observable!`.
+_Avoid_: statistical quantity
+
+**Separation**:
+The length `l` of an increment or the side of a circulation square; an integer multiple of `Δx`.
+_Avoid_: lag, scale (for `l`)
+
+**Parallel increment**:
+`δu_∥ = [u(x + lê) − u(x)]·ê`, observable `du_par`.
+_Avoid_: longitudinal increment
+
+**Transverse increment**:
+`δu_⊥ = [u(x + lê) − u(x)]·(ẑ × ê)`, observable `du_perp`.
+_Avoid_: orthogonal increment
+
+**Circulation**:
+`Γ = ∮ u·dℓ`, counter-clockwise, over the square `[x, x + l] × [y, y + l]`, observable `Gamma`.
+
+**Statistics sample**:
+One evaluation of all selected observables, moments and histograms at one time.
+
+**Light mode**, **medium mode**, **heavy mode**:
+The storage modes of a statistics file: running sums and counts only; plus per-sample moments; plus per-sample histograms.
+
+**Live file**:
+`statistics_live.nc`: the cumulative statistics of a run, replaced by rename at each statistics sample, for reading during the run.
+
+**Run identity**:
+The UUID `run_id` that a new run creates and a plain restart keeps (ADR-0034).

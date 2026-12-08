@@ -291,17 +291,17 @@ function read_snapshot!(state, problem, workspace, path; upscale::Bool = false)
         end
         all(name -> haskey(ds, String(name)), keys(state.fields)) ||
             throw(ArgumentError("the snapshot $path lacks a field of $(keys(state.fields))"))
-        for name in keys(state.fields)
-            f̂ = state.fields[name]
-            if upscale
+        if upscale
+            for name in keys(state.fields)
+                f̂ = state.fields[name]
                 copyto!(f̂, padded_spectrum(Array(ds[String(name)][:, :]), grid))
                 truncate!(f̂, grid)
                 enforce_hermitian!(f̂, grid)
-            else
-                copyto!(workspace.physical[name], Array(ds[String(name)][:, :]))
-                to_spectral!(f̂, workspace.physical[name], workspace.transforms)
-                truncate!(f̂, grid)
             end
+        else
+            read_velocity!(state.fields, grid, workspace.transforms, workspace.physical.ux, ds)
+            haskey(state.fields, :rho) &&
+                read_field!(state.fields.rho, grid, workspace.transforms, workspace.physical.rho, ds, "rho")
         end
         state.t = ds["t"][]
         state.n = ds["n"][]
@@ -309,6 +309,64 @@ function read_snapshot!(state, problem, workspace, path; upscale::Bool = false)
     end
     return state
 end
+
+# Spectral field f̂ on `grid` of the physical field `name` of the snapshot ds: host read, copy to the device
+# buffer, to_spectral! and truncate!.
+function read_field!(f̂, grid, transforms, buffer, ds, name)
+    size(ds[name]) == (grid.Nx, grid.Ny) ||
+        throw(ArgumentError("the field $name of the snapshot has the size $(size(ds[name])), the grid ($(grid.Nx), $(grid.Ny))"))
+    copyto!(buffer, Array(ds[name][:, :]))
+    to_spectral!(f̂, buffer, transforms)
+    truncate!(f̂, grid)
+    return f̂
+end
+
+"""
+    read_velocity!(fields, grid, transforms, buffer, path) -> fields
+
+Read the velocity `ux`, `uy` of the snapshot `path` of [`write_snapshot`](@ref) into the spectral fields
+`fields.ux` and `fields.uy` on `grid`. For each component, the function reads the physical field on the host,
+copies it to the real device array `buffer` (size `(Nx, Ny)`), transforms it with [`to_spectral!`](@ref) and
+applies [`truncate!`](@ref). `transforms` are the [`Transforms`](@ref) of `grid`. The function reads no time,
+step or forcing state, and needs no `Problem`; [`read_snapshot!`](@ref) uses the same code for a plain restart.
+It overwrites `buffer`, and throws an `ArgumentError` when the snapshot has another grid size.
+`path` can also be an open `NCDataset`.
+"""
+function read_velocity!(fields, grid, transforms, buffer, ds::NCDataset)
+    read_field!(fields.ux, grid, transforms, buffer, ds, "ux")
+    read_field!(fields.uy, grid, transforms, buffer, ds, "uy")
+    return fields
+end
+
+read_velocity!(fields, grid, transforms, buffer, path::AbstractString) =
+    NCDataset(ds -> read_velocity!(fields, grid, transforms, buffer, ds), path)
+
+"""
+    snapshot_grid(path; backend = CPU()) -> Grid
+
+The [`Grid`](@ref) of the run that wrote the snapshot `path`, on `backend`: the box `grid_Lx`, `grid_Ly`, the
+size `grid_Nx`, `grid_Ny` and the float type `float_type` of the snapshot attributes. The function throws an
+`ArgumentError` for a float type other than `Float32` or `Float64`.
+"""
+function snapshot_grid(path; backend = CPU())
+    NCDataset(path) do ds
+        a = ds.attrib
+        name = a["float_type"]
+        T = name == "Float64" ? Float64 : name == "Float32" ? Float32 :
+            throw(ArgumentError("the snapshot $path has the float type $name; expected Float32 or Float64"))
+        return Grid(; Lx = Float64(a["grid_Lx"]), Ly = Float64(a["grid_Ly"]), Nx = Int(a["grid_Nx"]),
+                    Ny = Int(a["grid_Ny"]), T, backend)
+    end
+end
+
+"""
+    read_run_id(path) -> Union{String,Nothing}
+
+The run identity `run_id` of the NetCDF file `path` (the attribute `run_run_id`), or `nothing` when the file
+has none (files of runs before the run identity existed). Every file of a [`Simulation`](@ref) carries it: a
+new run creates it, and a plain [`restart!`](@ref) keeps it.
+"""
+read_run_id(path) = NCDataset(ds -> haskey(ds.attrib, "run_run_id") ? String(ds.attrib["run_run_id"]) : nothing, path)
 
 # The forcing state that the snapshot ds holds for the entries of forcing_state(forcing).
 function read_forcing_state(ds, forcing)

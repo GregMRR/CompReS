@@ -35,6 +35,11 @@ Items without a specification. Each names the cost or defect, the proposed chang
 - Change: add more directions, for example lattice vectors `(1, 1)` and `(1, −1)` with `l` multiples of `√2 Δx`.
 - Source: grilling of the statistics module, 2026-12-08.
 
+### Fuse the moment reductions of a statistics sample
+- Cost: `sample_statistics!` runs one `mapreduce` per (separation, observable, direction, `p`): about 1100 launches and host synchronisations per sample at the defaults, plus about 89 small CPU allocations per sample. The histogram uses global atomics without shared-memory privatisation.
+- Change: reduce all `p` of one field in one kernel; privatise the histogram per work group.
+- Source: wave 1 of the statistics item, `src/statistics/core.jl`, 2026-12-08.
+
 ### Store the forced wavevectors in the snapshot
 - Defect: an upscaling restart cannot detect a forcing support with the same type and mode count but other wavevectors; the saved forcing state then loads onto other modes without a warning (ADR-0031).
 - Change: write the wavevectors of the stored forced modes to the snapshot; compare them on an upscaling restart. This changes the snapshot layout of ADR-0024.
