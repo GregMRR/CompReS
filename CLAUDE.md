@@ -32,6 +32,7 @@ Where design files go:
 ## Layout
 Data flow of a run: `Simulation` (`src/simulation.jl`) builds a `Problem` (grid, model, forcing, linear rates; `src/nonlinear_incompressible.jl`), a `State` and a `Workspace` (`src/state.jl`); `run!` calls `step!` (`src/timestepping.jl`), which calls `update_forcing!`, `record_injection!` and, per stage, `rhs!` (`src/nonlinear_incompressible.jl`, `src/nonlinear_compressible.jl`) and `propagate!` or `linear_tendency!` (`src/linear.jl`); the writers of `src/io.jl` evaluate the diagnostics of `src/diagnostics/`.
 - `src/diagnostics/` - `registry.jl` maps an output class and a name to a generic function `f(state, problem, workspace)` (ADR-0022); `incompressible.jl` and `compressible.jl` add the model methods and the default lists.
+- `src/statistics/` - increment and circulation statistics (ADR-0033): `observables.jl` (spectral multipliers, registry), `bins.jl`, `core.jl` (`sample_statistics!`, one statistics sample), `storage.jl` (statistics files, live file, `read_statistics`).
 - `src/plotting.jl` - stubs and file readers of the plotting functions; `ext/` holds the Makie and Plots drawing code (ADR-0029).
 - `benchmark/` - its own environment; `results/<machine>.toml` per machine (ADR-0030).
 - `test/acceptance/` - user-inspected runs and `RESULTS.md`; `test/nonblocking/` - reported, not asserted.
@@ -42,6 +43,7 @@ Data flow of a run: `Simulation` (`src/simulation.jl`) builds a `Problem` (grid,
 - Add an equation of state: a struct in `src/eos.jl` with methods `pressure`, `enthalpy`, `internal_energy`, `sound_speed²`, `density_from_enthalpy`, `convert_float`.
 - Add a forcing: a type in `src/forcing.jl` with `update_forcing!`, `forcing_state`, `set_forcing_state!`, `convert_float`; `ModeForcing` subtypes reuse `add_forcing!`; `check_forcing` rejects a model it cannot drive.
 - Add a diagnostic: a method per model in `src/diagnostics/incompressible.jl` or `compressible.jl`, then `register_diagnostic!`; add the name to `INCOMPRESSIBLE_DEFAULTS` or `COMPRESSIBLE_DEFAULTS` to write it by default.
+- Add a statistics observable: a `StatObservable` subtype in `src/statistics/observables.jl` with `directions` and `multipliers` (linear in `û`) or an `observable_field!` method (nonlinear), then `register_observable!`.
 - Add a work array: one more field of `Workspace`, built in its constructor (`src/state.jl`).
 - Add a Runge-Kutta scheme: a subtype of `RungeKuttaScheme` and its `butcher_table` in `src/timestepping.jl`.
 

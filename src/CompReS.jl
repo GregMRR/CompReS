@@ -71,6 +71,9 @@ export Output, selected_diagnostics, parameters, write_parameters, open_global, 
     write_spectral!, write_snapshot, read_snapshot!
 export read_velocity!, snapshot_grid, read_run_id
 
+include("statistics/storage.jl")
+export StatisticsFile, create_statistics, write_statistics!, continue_statistics, read_statistics
+
 include("simulation.jl")
 export Simulation, set_initial_condition!, run!, restart!
 

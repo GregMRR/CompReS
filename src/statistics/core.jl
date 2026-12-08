@@ -311,6 +311,12 @@ function sample_statistics!(acc::StatisticsAccumulator, ûx, ûy, sw::Statistics
     for (k, slot) in enumerate(sw.observables)
         sample_observable!(acc.observables[k], slot, fields, sw)
     end
+    return add_sample!(acc)
+end
+
+# Add the values of the last sample (the `*_sample` and pooled `moment_*` fields) to the running values of
+# acc and increment acc.n_samples. The storage layer calls it to replay stored records.
+function add_sample!(acc::StatisticsAccumulator)
     for oa in acc.observables
         oa.sum_signed .+= oa.moment_signed
         oa.sum_abs .+= oa.moment_abs

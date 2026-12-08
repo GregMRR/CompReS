@@ -50,6 +50,7 @@ makedocs(;
             "Forcing" => "api/forcing.md",
             "Time stepping" => "api/timestepping.md",
             "Diagnostics" => "api/diagnostics.md",
+            "Statistics" => "api/statistics.md",
             "Output and restart" => "api/output.md",
             "Simulation" => "api/simulation.md",
             "Plotting functions" => "api/plotting.md",
