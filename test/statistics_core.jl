@@ -102,6 +102,16 @@ CompReS.multipliers(::ShiftX, i, j, m, grid, ::Val{:x}) =
 
 function run_tests(backend)
     @testset "statistics core" begin
+        @testset "Float32 edges are stored as the kernels use them" begin
+            g = Grid(; Lx = 2π, Ly = 2π, Nx = 16, Ny = 16, T = Float32, backend)
+            e = [-0.3, -0.1, 0.0, 0.1, 0.3]
+            sw = StatisticsWorkspace(g; p = (du_par = (signed = [2],),), l = [2π / 16],
+                                     bins = (du_par = ExplicitBins(e),))
+            acc = StatisticsAccumulator(sw)
+            @test acc[:du_par].edges[1] == Float64.(Float32.(e))
+            @test acc[:du_par].edges[1] != e
+        end
+
         @testset "phase and multipliers" begin
             g = Grid(; Lx = 2π, Ly = 2π, Nx = 16, Ny = 16, backend)
             geom = geometry(g)

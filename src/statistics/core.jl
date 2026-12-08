@@ -97,7 +97,7 @@ function separations(grid::Grid; n_l::Integer = 16, l = nothing)
 end
 
 # Per-observable data of a statistics workspace: the moment orders (also as `Val` tuples for the fused
-# kernels), the host edges (Float64, as given) and the device edges (type T) per separation, the bin of the
+# kernels), the host edges (the given edges rounded to `T`, stored as Float64) and the device edges (type T) per separation, the bin of the
 # value 0 per separation, and the offsets of the observable in the columns of `stats` and `counts`.
 struct ObservableSlot{O<:StatObservable,V<:AbstractVector,SV<:Val,AV<:Val}
     name::Symbol
@@ -157,7 +157,8 @@ separations `m Δx` as `Float64`), `observables` (one entry per selected observa
   its host copy;
 - `chunk_counts` (host, `Int64`): one histogram per column chunk of the threaded CPU pass; empty on a GPU.
 
-The edges are converted to the float type `T` of the grid for the binning. The constructor throws an
+The edges are rounded to the float type `T` of the grid; the binning, the accumulator and the statistics
+file use the rounded edges. The constructor throws an
 `ArgumentError` when two edges become equal in `T`. It warns when a Float32 grid has an order
 `p > 12`: the sum of `(f/σ)^p` over `N^2` points can then exceed the Float32 range.
 """
@@ -240,7 +241,8 @@ The statistics of one observable in a [`StatisticsAccumulator`](@ref). Index `p`
 with zeros to the largest bin count over `l`).
 
 Settings: `name`, `signed` (`Vector{Int}`), `abs` (`Vector{Float64}`), `directions`, `edges` (the
-`Float64` edges per separation, as given).
+edges per separation, rounded to the float type `T` of the grid and stored as `Float64`: the edges that the
+kernels bin with).
 
 Running values over all samples (the light variables of the plan):
 

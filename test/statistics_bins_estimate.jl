@@ -140,6 +140,30 @@ function run_tests(backend)
                 end
             end
 
+            @testset "peak and half width of x^p P(|x|) for a Gaussian" begin
+                # Exact |x| counts of a unit Gaussian on the provisional bins; the peak of x^p exp(-x²/2) lies
+                # at √p, and its half-maximum points follow from bisection.
+                mass(a, b) = sum(exp(-((a + (j - 0.5) * (b - a) / 16)^2) / 2) for j in 1:16) * (b - a) / 16 / sqrt(2π)
+                function bisect(f, a, b)
+                    for _ in 1:200
+                        m = (a + b) / 2
+                        sign(f(m)) == sign(f(a)) ? (a = m) : (b = m)
+                    end
+                    return (a + b) / 2
+                end
+                for p in (2.0, 4.0, 6.0, 8.0)
+                    h = CompReS.PROVISIONAL_BINS ÷ 2
+                    w = 8.0 / h
+                    c = [2e12 * mass((b - 1) * w, b * w) for b in 1:h]
+                    x_star, x_lo, x_hi = CompReS.peak_of_moment_density(c, w, p)
+                    g(x) = x^p * exp(-x^2 / 2)
+                    half = g(sqrt(p)) / 2
+                    Δ = bisect(x -> g(x) - half, sqrt(p), 50.0) - bisect(x -> g(x) - half, 1e-9, sqrt(p))
+                    @test x_star ≈ sqrt(p) rtol = 0.01
+                    @test x_hi - x_lo ≈ Δ rtol = 0.01
+                end
+            end
+
             @testset "log bins" begin
                 r = estimate_bins(outdir; l = L, p_max = 6, n_samples = 10, kind = :log, x_min_factor = 1e-2,
                                   n_max = 101, out = "log.toml", device = backend, verbose = false)

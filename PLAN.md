@@ -16,10 +16,7 @@ Items with a specification, ready to implement. Format:
 - Accept: <checks, each with its tier: blocking, non-blocking, user, benchmark, docs>.
 ```
 
-### Increment and circulation statistics
-- Goal: moments and PDFs of the parallel and transverse velocity increments and of the circulation over log-spaced separations, gathered during a run (`STATISTICS` output class, on the stepper device or on the CPU while the GPU steps) or from saved snapshots (`gather_statistics`), with the same core; light, medium and heavy storage, restart with a run identity, live plots of `x^p P(x)` and a CPU-or-GPU benchmark.
-- Read: ADR-0009, 0022, 0024, 0027, 0029, 0030, 0031; plan: `design/plans/statistics.md`.
-- Accept: see the plan, section "Acceptance checks" (blocking, non-blocking, user, benchmark, docs).
+(empty)
 
 ## Ideas
 
@@ -139,3 +136,4 @@ Format: `N. Title — commit or date — ADRs — plan file (if any)`. Items 0 t
 17. Documentation site — 97f8085 — ADR-0012, 0028
 18. Upscaling restart — 2026-11-25 — ADR-0031 — `design/plans/upscaling.md`
 19. Scaling benchmark and its docs figures — 2026-11-26 — ADR-0032
+20. Increment and circulation statistics — 2026-12-08 — ADR-0033, 0034, 0035 — `design/plans/statistics.md` (user check `statistics_live` pending in `test/acceptance/RESULTS.md`)

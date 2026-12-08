@@ -269,7 +269,8 @@ variables):
 
 - dimensions `l`, `dir` (2), `p_<obs>_<kind>`, `bin_<obs>` (the largest bin count over `l`),
   `edge_<obs>` (`bin_<obs>` + 1), and the unlimited `time` in medium and heavy mode;
-- coordinates `l` (`Float64`), `p_<obs>_<kind>`, `edges_<obs>` `(edge, l)`, padded with `NaN`;
+- coordinates `l` (`Float64`), `p_<obs>_<kind>`, `edges_<obs>` `(edge, l)`, padded with `NaN`
+  (the edges rounded to the float type `T` of the grid, as the kernels bin with them);
 - light variables `sum_<obs>_<kind>` `(p, l)` (`Float64`, the sum over samples of the pooled per-sample
   moment), `hist_<obs>` `(bin, l)`, `under_<obs>`, `over_<obs>` `(l)` (`Int64`), `max_<obs>` `(l)` (type
   `T`), and the `Int64` scalars `n_samples`, `last_step`, `last_index`;
