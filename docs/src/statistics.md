@@ -107,8 +107,8 @@ Heavy mode allows a restart from an earlier snapshot (see below).
 using CompReS
 
 grid  = Grid(; Lx = 2π, Ly = 2π, Nx = 256, Ny = 256, T = Float64, backend = CPU())
-model = Incompressible(; ν = 2e-4, large_scale = LargeScaleDissipation(α = 0.1, m = 0))
-forcing = OUForcing(grid, band(30, 34); ε = 1.0, τ_f = 0.05, seed = 7)
+model = Incompressible(; ν = 4e-4, large_scale = LargeScaleDissipation(α = 0.5, m = 1))
+forcing = OUForcing(grid, band(5, 7); ε = 1.0, τ_f = 0.02, seed = 7)
 
 sim = Simulation(grid, model; forcing, scheme = RK4(), integrating_factor = true, Δt = 2e-3,
                  outputs = (GLOBAL     = Output(period = 1.0),
@@ -224,7 +224,50 @@ The acceptance run `test/acceptance/statistics_live.jl` does this for the crosse
 `benchmark/statistics.jl` measures the cost of one statistics sample on the CPU and on the GPU, recommends `device = :stepper` or `:cpu_async`, and prints the arguments that add the cost to `benchmark/predict.jl`.
 The section [Statistics benchmark](tests_and_gpu.md#Statistics-benchmark) describes the options and the output.
 
-## Checks
+## Example: the enstrophy cascade
 
-A short forced run, `test/nonblocking/statistics_scaling.jl`, reports `S₂(l)` and `S₃(l)` of `du_par`, the sign of `⟨du_par³⟩` above the forcing scale and the local slope of `⟨Gamma²⟩` against `l` below it.
-It reports values and asserts nothing.
+The non-blocking check `test/nonblocking/statistics_scaling.jl` is a complete statistics run.
+It drives a forced incompressible flow with a direct enstrophy cascade and compares the statistics with the smooth-field and the cascade predictions.
+Run it alone with `julia --project=test test/nonblocking/statistics_scaling.jl`.
+On CUDA it takes about 8 min on an RTX 5070 and writes the figure below; the CPU fallback (`N = 256`) has almost no enstrophy range and only shows that the script runs.
+
+### Parameter choices
+
+- **Grid and float type.** `N = 1024`, so `k_max ≈ 341`. The run uses `Float32`: on the RTX 5070, `Float64` is about 10 times slower per step. The moments go up to order 6, far below the `Float32` limit of 12.
+- **Forcing.** [`OUForcing`](@ref) on the band `5 ≤ |k| ≤ 7` (`k_f ≈ 6`) with `ε = 1` and `τ_f = 0.02`. The enstrophy injection rate is `η ≈ ε k_f² ≈ 30`. A forcing at large scale leaves about 1.5 decades of wavenumbers for the enstrophy range.
+- **Large-scale dissipation.** Hypoviscosity `m = 1`, `α = 0.5`: the rate `α/k²` removes the energy of the inverse cascade at `k ≈ 1–2` and takes little enstrophy. Linear friction takes `2αZ` at all scales: at `α = 0.5`, a test run at `N = 512` lost most of the enstrophy injection to friction, and at `α = 0.1` a condensate grew at `k = 1`. With the hypoviscosity, the large-scale term takes an enstrophy rate of 4.7, against 28.1 for the viscosity.
+- **Viscosity.** `ν = 10⁻⁴` sets the dissipation wavenumber `k_d = η^{1/6} ν^{-1/2} ≈ 170`, half of `k_max`. Between `k_f` and `k_d` lies a factor of about 30.
+- **Time.** `Δt = 2.5 × 10⁻⁴` (CFL number below 0.5). The preliminary segment (`t = 0` to `15`) reaches the statistically steady state at `t ≈ 6` and gives three snapshots to [`estimate_bins`](@ref). The statistics segment (`t = 15` to `115`) takes 1000 samples with `period = 0.1`, inside `[0.1, 1] · T_eddy` (`T_eddy ≈ 0.35`), in medium mode. The medium records give the error of `S₃` from block means.
+
+The enstrophy range in separations is `l_d ≤ l ≤ l_f/4`, with `l_d = 2π/k_d ≈ 0.036` and `l_f = 2π/k_f ≈ 1.05`.
+
+### Results
+
+Measured values of one run (CUDA, `Float32`, 7.5 min wall time):
+
+| Quantity | Prediction | Measured |
+|---|---|---|
+| `E_kin`, `Z`, means of the two halves of the statistics segment | equal (steady state) | 4.71 / 4.75, 99.4 / 101.8 |
+| enstrophy budget: injection, small-scale `η`, large-scale | injection = `η` + large-scale | 28.6, 28.1, 4.7 (injection: mean of samples of a noisy rate) |
+| enstrophy flux `Pi_Z(k)/η`, `8 ≤ k ≤ 32` | 1 | 0.93–0.99 |
+| slope of `E(k)`, `12 ≤ k ≤ 87` | −3 (log correction steepens it) | −3.54 |
+| slope of `S₂(l)` of `du_par`, `0.036 ≤ l ≤ 0.26` | 2 (log correction lowers it) | 1.82 (local 1.90 to 1.59) |
+| slope of `⟨Gamma²⟩`, same range | 4 (log correction lowers it) | 3.75 (local 3.86 to 3.37) |
+| `S₃/(η l³/8)` of `du_par`, `0.05 ≤ l ≤ 0.4` | 1 (Lindborg 1999, Bernard 1999) | 0.61 to 0.87, positive |
+| flatness `S₄/S₂²` of `du_par`, `l ≤ 0.26` | about 3 (near Gaussian) | 3.42–3.45 |
+
+Below `l_d`, the field is smooth: the local slopes of `S₂` and `⟨Gamma²⟩` reach 1.99 and 3.98 at `l = Δx`.
+In the enstrophy range, the vorticity spectrum `Z(k) ∝ k^{-1}` adds a logarithm: `⟨Gamma²⟩ ∝ l⁴ ln(l_f/l)`, so the local slope decreases from 4 towards the forcing scale.
+`S₃` is positive at all separations and reaches 87 % of the third-order law `⟨du_par³⟩ = η l³/8`; the law needs a wider range to hold exactly.
+
+![Energy spectrum, S₂ and ⟨Gamma²⟩, and S₃ against η l³/8 in the enstrophy cascade. Dotted lines: forcing and dissipation scales.](assets/enstrophy_cascade.png)
+
+### The script
+
+The page includes the file `test/nonblocking/statistics_scaling.jl` when the docs are built:
+
+```@eval
+import CompReS, Markdown
+path = joinpath(pkgdir(CompReS), "test", "nonblocking", "statistics_scaling.jl")
+Markdown.MD(Markdown.Code("julia", read(path, String)))
+```

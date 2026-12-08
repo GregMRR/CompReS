@@ -11,6 +11,7 @@ Every test is a function `run_tests(backend)`, so the CPU, CUDA and AMD runs sha
    Contents: the compressible fluxes (sum over all grid modes, aliasing floor at `k_max`);
    the inviscid invariants `E_tot` and `Omega` of the compressible model (RK4 time-scheme error, aliasing floor against `N`).
    The second file writes `test/nonblocking/compressible_conservation.png` for visual inspection.
+   `statistics_scaling.jl` runs the enstrophy cascade of the statistics guide (about 8 min on CUDA) and writes `docs/src/assets/enstrophy_cascade.png`.
 3. **User acceptance** (`test/acceptance/`). An animation that the user inspects; the result goes to `test/acceptance/RESULTS.md`.
 4. **AMD.** The blocking tests on `ROCBackend()`. Stored; it needs AMD hardware.
 5. **Docs.** `julia --project=docs docs/make.jl` builds without error.

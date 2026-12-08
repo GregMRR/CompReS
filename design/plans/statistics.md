@@ -200,7 +200,7 @@ A reader `read_statistics(path)` in `src/` normalises the sums and returns the m
    - `:cpu_async` with a GPU stepper agrees with `:stepper` at the same tolerances (CUDA only); FFTW and cuFFT round differently;
    - `global.nc` and `spectral.nc` are identical with and without `STATISTICS`;
    - a heavy-mode restart from an earlier snapshot rebuilds light variables equal to those of an uninterrupted run up to that step;
-2. **non-blocking**: a short forced incompressible run reports `S₂(l)` and `S₃(l)` of `du_par`, the sign of `⟨du_par³⟩` in the inverse-cascade range, and `⟨Gamma²⟩ ∝ l⁴` in the enstrophy range.
+2. **non-blocking**: a forced incompressible run with a direct enstrophy cascade (N = 1024, Float32, forcing at `k_f ≈ 6`, hypoviscosity `m = 1`) reports the slope of `E(k)`, `S₂(l)` and `⟨Gamma²⟩` against `l²` and `l⁴`, `S₃` against `η l³/8` and the flatness, in the enstrophy range. It replaced, on 2026-12-09, a first version at N = 256 that forced near `k_max` and had no enstrophy range; the inverse-cascade report of that version is dropped, because the new run has no inverse-cascade range.
 3. **user**: inspect a live `plot_statistics(…; watch = 10)` during the crossed-Kolmogorov acceptance run.
 4. **benchmark**: `benchmark/statistics.jl` gives a recommendation; `predict.jl` includes the sample cost.
 5. **docs**: a guide page; `@autodocs` for the new files; ADR-0033 to 0035; `GLOSSARY.md` entries for parallel increment, transverse increment, circulation, observable, separation, statistics sample, light mode, medium mode, heavy mode, live file and run identity.
