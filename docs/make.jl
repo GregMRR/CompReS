@@ -41,6 +41,7 @@ makedocs(;
         "Getting started" => "getting_started.md",
         "Equations and conventions" => "equations.md",
         "Output format" => "output.md",
+        "Increment and circulation statistics" => "statistics.md",
         "Tests and GPU" => "tests_and_gpu.md",
         "API reference" => [
             "Overview" => "api.md",

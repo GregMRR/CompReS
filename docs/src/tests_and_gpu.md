@@ -112,6 +112,7 @@ Read the output in this order:
 - `offline`: the cost per snapshot of `gather_statistics`, the read of one snapshot file plus one sample, on the CPU and on the GPU.
 
 The recommendation holds for the machine of the result file and for the given `--period`; a shorter period favours `:stepper`.
+On the development machine (RTX 5070, 16 CPU threads), at `period = 0.05` and `Δt = 10⁻⁴`, the benchmark recommends `:cpu_async` for N = 256 to 2048 in Float32 and Float64: one CPU sample takes 23 ms at N = 256, 194 ms at N = 1024 and 785 ms at N = 2048 (Float32). The option `--phases=true` splits the sample time into the observable fields (multipliers and inverse FFTs), the σ pass with the histogram, and the moments; `--devices=cpu` or `gpu` times one device only.
 The last `predict.jl` line of the output gives the arguments `--stat_period`, `--stat_sample_time` and `--stat_device`.
 They add the statistics to the prediction: `stepper` adds one sample time per period; `cpu_async` adds only the part of the CPU sample that exceeds the GPU steps of one period.
 

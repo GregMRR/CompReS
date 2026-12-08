@@ -96,17 +96,22 @@ function separations(grid::Grid; n_l::Integer = 16, l = nothing)
     return sort!(unique!(ms))
 end
 
-# Per-observable data of a statistics workspace: the moment orders, the host edges (Float64, as given)
-# and the device edges (type T) per separation, and the bin of the value 0 per separation.
-struct ObservableSlot{O<:StatObservable,V<:AbstractVector}
+# Per-observable data of a statistics workspace: the moment orders (also as `Val` tuples for the fused
+# kernels), the host edges (Float64, as given) and the device edges (type T) per separation, the bin of the
+# value 0 per separation, and the offsets of the observable in the columns of `stats` and `counts`.
+struct ObservableSlot{O<:StatObservable,V<:AbstractVector,SV<:Val,AV<:Val}
     name::Symbol
     obs::O
     directions::Vector{Symbol}
     signed::Vector{Int}
     abs::Vector{Float64}
+    orders_signed::SV
+    orders_abs::AV
     edges::Vector{Vector{Float64}}
     device_edges::Vector{V}
     zero_bin::Vector{Int}
+    field_offset::Int
+    hist_offset::Int
 end
 
 # Bins of the observable `name` for each of the n_l separations, from the bins table.
@@ -143,14 +148,21 @@ buffers for every (separation, observable, direction), so a statistics sample al
 
 The fields are `grid`, `transforms`, `scratch`, `buffer`, `m` (the integer separations), `l` (the
 separations `m Δx` as `Float64`), `observables` (one entry per selected observable, in the order of
-`p`), `counts` (a device `Int64` vector of histogram slots) and `host_counts` (its host copy).
+`p`), and the scratch of the fused reductions, allocated once:
+
+- `stats` (device, type `T`): one column per (observable, separation, direction) with `Σf²`, `max|f|`
+  and the sums of `(f/σ)^p` and `|f/σ|^p`; `host_stats` is its host copy;
+- `partials` (device, type `T`): the partial sums of the work groups (GPU) or of the column chunks (CPU);
+- `counts` (device, `Int64`): one column of histogram slots per (observable, separation); `host_counts` is
+  its host copy;
+- `chunk_counts` (host, `Int64`): one histogram per column chunk of the threaded CPU pass; empty on a GPU.
 
 The edges are converted to the float type `T` of the grid for the binning. The constructor throws an
 `ArgumentError` when two edges become equal in `T`. It warns when a Float32 grid has an order
 `p > 12`: the sum of `(f/σ)^p` over `N^2` points can then exceed the Float32 range.
 """
 struct StatisticsWorkspace{T<:AbstractFloat,G<:Grid{T},TR<:Transforms,C<:AbstractMatrix{Complex{T}},
-                           R<:AbstractMatrix{T},I<:AbstractVector{Int64}}
+                           R<:AbstractMatrix{T},S<:AbstractMatrix{T},I<:AbstractMatrix{Int64}}
     grid::G
     transforms::TR
     scratch::C
@@ -158,8 +170,12 @@ struct StatisticsWorkspace{T<:AbstractFloat,G<:Grid{T},TR<:Transforms,C<:Abstrac
     m::Vector{Int}
     l::Vector{Float64}
     observables::Vector{ObservableSlot}
+    stats::S
+    host_stats::Matrix{T}
+    partials::S
     counts::I
-    host_counts::Vector{Int64}
+    host_counts::Matrix{Int64}
+    chunk_counts::Matrix{Int64}
 end
 
 function StatisticsWorkspace(grid::Grid{T}; p = default_moments(), l = nothing, n_l::Integer = 16, bins = nothing,
@@ -184,8 +200,8 @@ function StatisticsWorkspace(grid::Grid{T}; p = default_moments(), l = nothing, 
         bins === nothing || bins isa NamedTuple || bins isa AbstractDict ? bins : Dict(bins)
     end
     slots = ObservableSlot[]
-    n_slots = 0
-    for (name, o) in orders
+    n_slots, n_fields, n_terms_max = 0, 0, 0
+    for (k, (name, o)) in enumerate(orders)
         edges = map(bin_edges, observable_bins(table, name, length(ms)))
         device_edges = map(edges) do e
             eT = T.(e)
@@ -196,14 +212,23 @@ function StatisticsWorkspace(grid::Grid{T}; p = default_moments(), l = nothing, 
         zero_bin = [bin_slot(zero(T), T.(e), length(e)) - 1 for e in edges]
         n_slots = max(n_slots, maximum(length, edges) + 1)
         obs = observable(name)
-        push!(slots, ObservableSlot(name, obs, collect(Symbol, directions(obs)), o.signed, o.abs, edges,
-                                    device_edges, zero_bin))
+        dirs = collect(Symbol, directions(obs))
+        push!(slots, ObservableSlot(name, obs, dirs, o.signed, o.abs, Val(Tuple(o.signed)), Val(Tuple(o.abs)), edges,
+                                    device_edges, zero_bin, n_fields, (k - 1) * length(ms)))
+        n_fields += length(ms) * length(dirs)
+        n_terms_max = max(n_terms_max, length(o.signed) + length(o.abs))
     end
     p_max = maximum(s -> maximum(vcat(Float64.(s.signed), s.abs); init = 0.0), slots)
     T === Float32 && p_max > 12 &&
         @warn "moment order $p_max > 12 in a Float32 run: the sum of (f/σ)^p over the grid can exceed the Float32 range"
-    counts = KernelAbstractions.zeros(grid.backend, Int64, n_slots)
-    return StatisticsWorkspace(grid, transforms, scratch, buffer, ms, ms .* Δx, slots, counts, zeros(Int64, n_slots))
+    n_q = 2 + n_terms_max
+    n_hist = length(slots) * length(ms)
+    stats = KernelAbstractions.zeros(grid.backend, T, n_q, n_fields)
+    partials = KernelAbstractions.zeros(grid.backend, T, n_q, max(STAT_MAX_GROUPS, stat_chunks()))
+    counts = KernelAbstractions.zeros(grid.backend, Int64, n_slots, n_hist)
+    chunk_counts = zeros(Int64, n_slots, grid.backend isa CPU ? stat_chunks() : 0)
+    return StatisticsWorkspace(grid, transforms, scratch, buffer, ms, ms .* Δx, slots, stats,
+                               zeros(T, n_q, n_fields), partials, counts, zeros(Int64, n_slots, n_hist), chunk_counts)
 end
 
 """
@@ -306,23 +331,43 @@ The function loops over the separations, the observables and their directions. F
 \\langle |f|^p\\rangle = \\sigma^p \\langle |f/\\sigma|^p\\rangle .
 ```
 
-The means `⟨(f/σ)^p⟩` are tree reductions in the float type `T`; the factor `σ^p` is applied in
-`Float64` on the host, so a Float32 sum stays in range. The histogram counts of `f` go to the slots
-of the edges of the (observable, separation), with atomic adds on the device; `max|f|` is recorded.
+Each field takes two passes over the grid. The first pass sums `f^2` and finds `max|f|`. The second
+pass sums `(f/σ)^p` and `|f/σ|^p` for all orders `p` of the observable and adds the histogram counts of
+`f`. An integer order uses repeated multiplication; the non-integer absolute orders share one
+`\\log|f/σ|` and use `\\exp(p \\log|f/σ|)`. The sums are in the float type `T`: per work item and then
+per work group on a GPU, per column and then per chunk of columns on the CPU, then over the groups or
+chunks in a fixed order. The factor `σ^p` is
+applied in `Float64` on the host, so a Float32 sum stays in range. The histogram counts go to a
+histogram per work group in local memory (at most 2048 slots; otherwise atomic adds to the device
+counts), or to one histogram per chunk of columns on the CPU. The sums and counts of all fields stay
+on the device until one copy to the host at the end of the sample.
 
-When `σ == 0` exactly, the function skips the field: every moment is 0, `max|f|` is 0, and every grid
-point counts in the bin that holds 0. There is no threshold.
+A GPU array uses KernelAbstractions kernels. A CPU `Array` uses a loop over chunks of columns with
+`Threads.@threads`, which is faster than the KernelAbstractions CPU backend; this method dispatches on
+the host array type and is not device-specific code in the sense of ADR-0001.
+
+When `σ == 0` exactly, the moments are 0, the field does not enter `max|f|`, and every grid point counts
+in the bin that holds 0. There is no threshold.
 
 The pooled moment of an observable is the mean of its per-direction moments; the counts of all
 directions go to one histogram. The function writes the values of the sample to the `*_sample`,
 `moment_*` and `sigma` fields of `acc`, then adds them to the running values and increments
 `acc.n_samples`. It throws an `ErrorException` when `σ` or a per-sample mean is not finite; the running
 values then stay unchanged.
+
+The sample allocates no field. On the CPU, `Threads.@threads` allocates a few small task objects per
+pass.
 """
 function sample_statistics!(acc::StatisticsAccumulator, ûx, ûy, sw::StatisticsWorkspace)
     fields = (ux = ûx, uy = ûy)
+    fill!(sw.counts, 0)
+    for slot in sw.observables
+        reduce_observable!(slot, fields, sw)
+    end
+    copyto!(sw.host_stats, sw.stats)
+    copyto!(sw.host_counts, sw.counts)
     for (k, slot) in enumerate(sw.observables)
-        sample_observable!(acc.observables[k], slot, fields, sw)
+        collect_observable!(acc.observables[k], slot, sw)
     end
     return add_sample!(acc)
 end
@@ -342,51 +387,60 @@ function add_sample!(acc::StatisticsAccumulator)
     return acc
 end
 
-# Moments, counts and max|f| of one observable at every separation and direction (function barrier on
-# the concrete slot type).
-function sample_observable!(oa::ObservableAccumulator{T}, slot::ObservableSlot, fields, sw::StatisticsWorkspace{T}) where {T}
-    f = sw.buffer
-    n_points = length(f)
-    fill!(oa.hist_sample, 0)
-    fill!(oa.under_sample, 0)
-    fill!(oa.over_sample, 0)
-    fill!(oa.max_sample, zero(T))
+# The fused passes of one observable at every separation and direction: the sums of each field go to its
+# column of sw.stats, the counts to the column (observable, separation) of sw.counts, on the device.
+function reduce_observable!(slot::ObservableSlot, fields, sw::StatisticsWorkspace)
+    f, backend = sw.buffer, sw.grid.backend
     nd = length(slot.directions)
     for (li, m) in enumerate(sw.m)
-        n_edges = length(slot.edges[li])
+        hcol = slot.hist_offset + li
+        edges, n_edges = slot.device_edges[li], length(slot.edges[li])
         for (d, dir) in enumerate(slot.directions)
+            field = slot.field_offset + (li - 1) * nd + d
             observable_field!(f, slot.obs, fields, m, dir, sw)
-            σ = sqrt(sum(abs2, f) / T(n_points))
+            field_sigma!(sw, f, field, backend)
+            field_moments!(sw, f, field, hcol, edges, n_edges, slot.orders_signed, slot.orders_abs, backend)
+        end
+    end
+    return nothing
+end
+
+# The values of one observable from the host copies of the sums and counts of reduce_observable!: σ, the
+# moments rescaled by σ^p in Float64, max|f|, the counts and the pooling over directions.
+function collect_observable!(oa::ObservableAccumulator{T}, slot::ObservableSlot, sw::StatisticsWorkspace{T}) where {T}
+    n_points = length(sw.buffer)
+    nd, ns = length(slot.directions), length(slot.signed)
+    fill!(oa.hist_sample, 0)
+    fill!(oa.max_sample, zero(T))
+    for li in eachindex(sw.m)
+        for (d, dir) in enumerate(slot.directions)
+            st = view(sw.host_stats, :, slot.field_offset + (li - 1) * nd + d)
+            σ = sqrt(st[1] / T(n_points))
             isfinite(σ) || error("observable $(slot.name) at l = $(sw.l[li]), direction $dir: σ = $σ is not finite")
             oa.sigma[li, d] = σ
             if iszero(σ)
                 oa.moment_signed_dir[:, li, d] .= 0
                 oa.moment_abs_dir[:, li, d] .= 0
-                oa.hist_sample[slot.zero_bin[li], li] += n_points
                 continue
             end
-            s = inv(σ)
             for (q, p) in enumerate(slot.signed)
-                μ = sum(x -> (x * s)^p, f) / T(n_points)
+                μ = st[2 + q] / T(n_points)
                 isfinite(μ) || error("observable $(slot.name) at l = $(sw.l[li]): ⟨(f/σ)^$p⟩ = $μ is not finite")
                 oa.moment_signed_dir[q, li, d] = Float64(μ) * Float64(σ)^p
             end
             for (q, p) in enumerate(slot.abs)
-                pT = T(p)
-                μ = sum(x -> abs(x * s)^pT, f) / T(n_points)
+                μ = st[2 + ns + q] / T(n_points)
                 isfinite(μ) || error("observable $(slot.name) at l = $(sw.l[li]): ⟨|f/σ|^$p⟩ = $μ is not finite")
                 oa.moment_abs_dir[q, li, d] = Float64(μ) * Float64(σ)^p
             end
-            fill!(sw.counts, 0)
-            add_histogram!(sw.counts, f, slot.device_edges[li], n_edges, sw.grid.backend)
-            copyto!(sw.host_counts, sw.counts)
-            c = sw.host_counts
-            oa.under_sample[li] += c[1]
-            oa.over_sample[li] += c[n_edges + 1]
-            for b in 1:(n_edges - 1)
-                oa.hist_sample[b, li] += c[b + 1]
-            end
-            oa.max_sample[li] = max(oa.max_sample[li], maximum(abs, f))
+            oa.max_sample[li] = max(oa.max_sample[li], st[2])
+        end
+        n_edges = length(slot.edges[li])
+        c = view(sw.host_counts, :, slot.hist_offset + li)
+        oa.under_sample[li] = c[1]
+        oa.over_sample[li] = c[n_edges + 1]
+        for b in 1:(n_edges - 1)
+            oa.hist_sample[b, li] = c[b + 1]
         end
         for q in axes(oa.moment_signed, 1)
             oa.moment_signed[q, li] = sum(d -> oa.moment_signed_dir[q, li, d], 1:nd) / nd

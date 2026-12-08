@@ -62,6 +62,7 @@ export balanced_density
 include("statistics/observables.jl")
 include("statistics/bins.jl")
 include("statistics/core.jl")
+include("statistics/reduction.jl")
 export StatObservable, ParallelIncrement, TransverseIncrement, Circulation, directions, multipliers,
     observable_field!, register_observable!, StatBins, LinearBins, LogBins, ExplicitBins, bin_edges, separations,
     StatisticsWorkspace, StatisticsAccumulator, ObservableAccumulator, sample_statistics!

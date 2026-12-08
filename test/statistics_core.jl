@@ -313,6 +313,68 @@ function run_tests(backend)
             @test a.max == a.max_sample
         end
 
+        @testset "fused reductions against a Float64 host reference" begin
+            # The reference takes each field to the host and sums in Float64. The counts agree exactly, because
+            # both bin the same values of type T; the moments agree to roundoff, measured against
+            # max(σ^p, ⟨|f|^p⟩). Gamma has more slots than the local histogram (global atomic adds).
+            p = (signed = 1:6, abs = [0.5, 1, 1.5, 2, 3, 4, 5, 6, 8])
+            for T in (Float64, Float32), N in (16, 32)
+                g = Grid(; Lx = 2π, Ly = 2π, Nx = N, Ny = N, T, backend)
+                u = random_fields(g, 7)
+                bins = (du_par = LinearBins(40, 0.2), du_perp = LinearBins(4, 0.05),
+                        Gamma = LinearBins(2 * CompReS.STAT_LOCAL_SLOTS, 1.0))
+                sw = StatisticsWorkspace(g; p = (du_par = p, du_perp = p, Gamma = p), n_l = 4, bins)
+                acc = StatisticsAccumulator(sw)
+                sample_statistics!(acc, u.ux, u.uy, sw)
+                tol = T === Float64 ? 1e-12 : 1e-5
+                for (k, slot) in enumerate(sw.observables)
+                    a = acc.observables[k]
+                    for (li, m) in enumerate(sw.m)
+                        e = T.(slot.edges[li])
+                        counts = zeros(Int, length(e) + 1)
+                        f_max = zero(T)
+                        for (d, dir) in enumerate(slot.directions)
+                            f = Array(observable_field!(sw.buffer, slot.obs, u, m, dir, sw))
+                            x = Float64.(f)
+                            σ = sqrt(sum(abs2, x) / length(x))
+                            @test a.sigma[li, d] ≈ σ rtol = 10 * eps(T)
+                            for (q, pq) in enumerate(p.signed)
+                                ref = sum(x .^ pq) / length(x)
+                                scale = max(σ^pq, sum(abs.(x) .^ pq) / length(x))
+                                @test abs(a.moment_signed_dir[q, li, d] - ref) <= tol * scale
+                            end
+                            for (q, pq) in enumerate(p.abs)
+                                ref = sum(abs.(x) .^ pq) / length(x)
+                                @test abs(a.moment_abs_dir[q, li, d] - ref) <= tol * max(σ^pq, ref)
+                            end
+                            foreach(v -> counts[bin_slot(v, e, length(e))] += 1, f)
+                            f_max = max(f_max, maximum(abs, f))
+                        end
+                        @test a.max_sample[li] == f_max
+                        @test a.under_sample[li] == counts[1] && a.over_sample[li] == counts[end]
+                        @test a.hist_sample[1:(length(e) - 1), li] == counts[2:(end - 1)]
+                    end
+                end
+                # On the CPU, the sample uses the threaded loop; the kernels must give the same sums and counts.
+                if backend isa CPU
+                    slot = sw.observables[1]
+                    f = observable_field!(sw.buffer, slot.obs, u, sw.m[2], :y, sw)
+                    fill!(sw.counts, 0)
+                    CompReS.field_sigma!(sw, f, 1, backend)
+                    CompReS.field_moments!(sw, f, 1, 1, slot.device_edges[2], length(slot.edges[2]),
+                                           slot.orders_signed, slot.orders_abs, backend)
+                    threaded = (copy(sw.stats[:, 1]), copy(sw.counts[:, 1]))
+                    fill!(sw.counts, 0)
+                    CompReS.field_sigma_kernel!(sw, f, 1, backend)
+                    CompReS.field_moments_kernel!(sw, f, 1, 1, slot.device_edges[2], length(slot.edges[2]),
+                                                  slot.orders_signed, slot.orders_abs, backend)
+                    KernelAbstractions.synchronize(backend)
+                    @test sw.stats[:, 1] ≈ threaded[1] rtol = 100 * eps(T)
+                    @test sw.counts[:, 1] == threaded[2]
+                end
+            end
+        end
+
         @testset "bins and the histogram kernel" begin
             @test bin_edges(LinearBins(4, 2)) == [-2, -1, 0, 1, 2]
             @test bin_edges(LogBins(2, 0.1, 10)) ≈ [-10, -1, -0.1, 0.1, 1, 10]

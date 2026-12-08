@@ -3,12 +3,16 @@
 #
 #   julia --project=benchmark -t auto benchmark/statistics.jl --N=1024 --model=incompressible --T=Float32 \
 #       --period=0.05 --dt=1e-4 [--n_l=16] [--p=6,8] [--n_bins=200] [--observables=du_par,du_perp,Gamma] \
-#       [--machine=label] [--file=benchmark/results/<machine>.toml]
+#       [--phases=false] [--devices=cpu,gpu] [--machine=label] [--file=benchmark/results/<machine>.toml]
 #
 # `--p=6,8` selects the signed orders 1:6 and the absolute orders 1:8 for every observable. A list selects
 # explicit orders: `--p=signed=1,2,3:abs=1.5,2`. `--n_bins` is the number of linear bins per separation.
 # The sample runs on a random band-limited velocity; the cost does not depend on the values (histogram
 # atomics aside). The CPU sample uses all Julia threads (`-t auto`).
+#
+# `--phases=true` splits the sample time into the observable fields (multiplier kernel and inverse FFT), the
+# σ pass with the histogram (a sample without moment orders, minus the fields) and the moments (the rest). `--devices=gpu` (or `cpu`) times one device
+# only and skips the recommendation and the offline cost.
 #
 # Recommendation: `:cpu_async` when t_sample,CPU < (period/dt) · t_step,GPU, else `:stepper`. The GPU step
 # time comes from the fit in the result file (RK4, integrating factor); without an entry, the script measures
@@ -22,6 +26,7 @@ function parse_arguments(args)
     options = Dict{String,Any}("N" => nothing, "model" => nothing, "T" => nothing, "period" => nothing, "dt" => nothing,
                                "n_l" => "16", "p" => "6,8", "n_bins" => "200",
                                "observables" => "du_par,du_perp,Gamma",
+                               "phases" => "false", "devices" => "cpu,gpu",
                                "machine" => get(ENV, "COMPRES_MACHINE", gethostname()), "file" => "")
     for arg in args
         m = match(r"^--(\w+)=(.*)$", arg)
@@ -59,10 +64,10 @@ make_model(model) = model == "compressible" ? Compressible(; eos = Isothermal(cs
                     Incompressible(; ν = 0.01)
 
 # Everything one sample needs on `backend`: workspace, accumulator and a random velocity.
-function sample_setup(backend, T, N, o)
+function sample_setup(backend, T, N, o; moments = true)
     grid = Grid(; Lx = 2π, Ly = 2π, Nx = N, Ny = N, T, backend)
     names = Symbol.(split(o["observables"], ','))
-    orders = parse_orders(o["p"])
+    orders = moments ? parse_orders(o["p"]) : (signed = Int[], abs = Float64[])
     p = NamedTuple{Tuple(names)}(ntuple(_ -> orders, length(names)))
     n_bins = parse(Int, o["n_bins"])
     bins = NamedTuple{Tuple(names)}(ntuple(_ -> LinearBins(n_bins, 10.0), length(names)))
@@ -72,6 +77,34 @@ function sample_setup(backend, T, N, o)
 end
 
 sample_time(s) = timed_median(() -> sample_statistics!(s.acc, s.u.ux, s.u.uy, s.sw), s.sync)
+
+# Time of the observable fields of one sample: the multiplier kernel and the inverse FFT of every field.
+function fields_time(s)
+    sw, fields = s.sw, (ux = s.u.ux, uy = s.u.uy)
+    function all_fields()
+        for slot in sw.observables, m in sw.m, dir in slot.directions
+            observable_field!(sw.buffer, slot.obs, fields, m, dir, sw)
+        end
+    end
+    return timed_median(all_fields, s.sync)
+end
+
+ms(t) = round(1e3 * t; sigdigits = 4)
+
+# Sample time on backend, with the phases when asked.
+function report_sample(name, backend, T, N, o)
+    s = sample_setup(backend, T, N, o)
+    t = sample_time(s)
+    line = string("sample time ", rpad(name, 6), " ", ms(t), " ms")
+    if o["phases"] == "true"
+        t_fields = fields_time(s)
+        t_bare = sample_time(sample_setup(backend, T, N, o; moments = false))
+        line *= string("   (fields ", ms(t_fields), " ms, σ pass + histogram ", ms(t_bare - t_fields),
+                       " ms, moments ", ms(t - t_bare), " ms)")
+    end
+    println(line)
+    return t
+end
 
 # Time of one step on the GPU in seconds: the fit of the result file, else a direct measurement.
 function gpu_step_time(o, T, N, Δt)
@@ -112,15 +145,10 @@ function main(args)
             "  n_bins = ", o["n_bins"], "  observables = ", o["observables"])
     println("threads            ", Threads.nthreads(), "  gpu: ", gpu ? CUDA.name(CUDA.device()) : "none")
 
-    cpu = sample_setup(CPU(), T, N, o)
-    t_cpu = sample_time(cpu)
-    t_gpu = nothing
-    if gpu
-        g = sample_setup(CUDABackend(), T, N, o)
-        t_gpu = sample_time(g)
-    end
-    println("sample time CPU    ", round(1e3 * t_cpu; sigdigits = 4), " ms")
-    println("sample time GPU    ", t_gpu === nothing ? "n/a" : string(round(1e3 * t_gpu; sigdigits = 4), " ms"))
+    devices = split(o["devices"], ',')
+    t_cpu = "cpu" in devices ? report_sample("CPU", CPU(), T, N, o) : nothing
+    t_gpu = gpu && "gpu" in devices ? report_sample("GPU", CUDABackend(), T, N, o) : nothing
+    (t_cpu === nothing || t_gpu === nothing) && return   # the recommendation needs both devices
 
     println("\nonline (device of STATISTICS)")
     if gpu
