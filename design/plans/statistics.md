@@ -133,6 +133,7 @@ At each statistics sample, the run also writes `statistics_live.nc`: the light v
 - reads `ux` and `uy` of `snap_*.nc` of `outdir/fields` with `t ≥ t_start`, every `stride`-th one. The function `read_velocity!(fields, grid, transforms, buffer, path)` does the part of `read_snapshot!` that the core needs: host read, copy to the device, `to_spectral!` and `truncate!`. `read_snapshot!` calls it, so both paths use the same code;
 - calls the core;
 - skips the sampling period check: it has no forcing support. It reports `U_rms` per snapshot in the log instead;
+- drops a snapshot whose step equals the step of the previous one (a continued run with FIELDS writes the state of its first step again), before the stride applies;
 - warns when the snapshot times are not equally spaced;
 - on an existing `out`, checks `run_id`, the separations, the `p` lists, the edges, the mode, `stride` and `t_start`, and adds only snapshots with `step > last_step`. This lets it process new snapshots of a run that is still going. A different `stride` or `t_start` throws an `ArgumentError`;
 - uses `device` for the core: `:cpu` or a GPU backend.

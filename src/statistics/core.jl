@@ -133,8 +133,10 @@ buffers for every (separation, observable, direction), so a statistics sample al
 - `p`: the moment orders per observable (see [`moment_orders`](@ref)); the keys select the observables.
 - `l`, `n_l`: the separations (see [`separations`](@ref)).
 - `bins`: a table `observable => bins`, a `NamedTuple`, a `Dict` or a vector of pairs. The value is a
-  vector of [`StatBins`](@ref), one per separation, or one `StatBins` for every separation. There is no
-  default: the constructor throws an `ArgumentError` without edges for a selected observable.
+  vector of [`StatBins`](@ref), one per separation, or one `StatBins` for every separation. `bins` can
+  also be the path of a TOML file of [`write_bins`](@ref) or [`estimate_bins`](@ref); the constructor
+  then throws an `ArgumentError` when the separations of the file differ from those of `l`, `n_l`. There
+  is no default: the constructor throws an `ArgumentError` without edges for a selected observable.
 - `transforms`: the [`Transforms`](@ref) of `grid`; a run passes its own.
 - `scratch`: one complex spectral field, `(Nx ÷ 2 + 1) × Ny`, for the product `\\hat f`.
 - `buffer`: one real `Nx × Ny` field for the observable `f`. A run passes `workspace.physical.ux`.
@@ -168,7 +170,19 @@ function StatisticsWorkspace(grid::Grid{T}; p = default_moments(), l = nothing, 
     size(buffer) == (grid.Nx, grid.Ny) || throw(ArgumentError("buffer must have the physical size of the grid"))
     orders = moment_orders(p)
     ms = separations(grid; n_l, l)
-    table = bins === nothing || bins isa NamedTuple || bins isa AbstractDict ? bins : Dict(bins)
+    Δx = Float64(grid.Lx) / grid.Nx
+    table = if bins isa AbstractString
+        file = read_bins(bins)
+        for (name, _) in orders
+            haskey(file.l, name) || continue
+            ls = file.l[name]
+            (length(ls) == length(ms) && isapprox(ls, ms .* Δx; rtol = 1e-6)) ||
+                throw(ArgumentError("the bins file $bins has the separations $ls for :$name; the statistics use $(ms .* Δx)"))
+        end
+        file.bins
+    else
+        bins === nothing || bins isa NamedTuple || bins isa AbstractDict ? bins : Dict(bins)
+    end
     slots = ObservableSlot[]
     n_slots = 0
     for (name, o) in orders
@@ -188,7 +202,6 @@ function StatisticsWorkspace(grid::Grid{T}; p = default_moments(), l = nothing, 
     p_max = maximum(s -> maximum(vcat(Float64.(s.signed), s.abs); init = 0.0), slots)
     T === Float32 && p_max > 12 &&
         @warn "moment order $p_max > 12 in a Float32 run: the sum of (f/σ)^p over the grid can exceed the Float32 range"
-    Δx = Float64(grid.Lx) / grid.Nx
     counts = KernelAbstractions.zeros(grid.backend, Int64, n_slots)
     return StatisticsWorkspace(grid, transforms, scratch, buffer, ms, ms .* Δx, slots, counts, zeros(Int64, n_slots))
 end

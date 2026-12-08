@@ -129,3 +129,76 @@ function add_histogram!(counts, f, edges, n, backend)
     histogram_kernel!(backend)(counts, f, edges, n; ndrange = length(f))
     return counts
 end
+
+# --- Bins files (TOML) -----------------------------------------------------------------------------------
+
+# TOML table of one StatBins, with the separation l.
+bins_entry(b::LinearBins, l) = Dict{String,Any}("l" => l, "kind" => "linear", "n" => b.n, "x_max" => b.x_max)
+bins_entry(b::LogBins, l) =
+    Dict{String,Any}("l" => l, "kind" => "log", "n" => b.n, "x_min" => b.x_min, "x_max" => b.x_max)
+bins_entry(b::ExplicitBins, l) = Dict{String,Any}("l" => l, "kind" => "explicit", "edges" => copy(b.edges))
+
+# The StatBins of one TOML table of a bins file.
+function bins_from_entry(e, path, name)
+    kind = get(e, "kind", "")
+    try
+        kind == "linear" && return LinearBins(e["n"], e["x_max"])
+        kind == "log" && return LogBins(e["n"], e["x_min"], e["x_max"])
+        kind == "explicit" && return ExplicitBins(e["edges"])
+    catch err
+        err isa KeyError && throw(ArgumentError("the bins file $path lacks the key $(err.key) in an entry of :$name"))
+        rethrow()
+    end
+    throw(ArgumentError("the bins file $path has the bins kind \"$kind\" for :$name; expected linear, log or explicit"))
+end
+
+"""
+    write_bins(path, bins; l, info = Dict(), report = nothing) -> path
+
+Write the histogram edges `bins` to the TOML file `path`, in the form that [`read_bins`](@ref) reads and
+that the keyword `bins` of [`StatisticsWorkspace`](@ref) and [`StatisticsOutput`](@ref) accepts as a path.
+`bins` maps each observable name to a vector of [`StatBins`](@ref), one per separation of `l` (the
+separations as lengths, `Float64`). `info` is a table of extra values; the file stores it under `[info]`
+and the reader ignores it. `report`, when given, is a table `observable => vector of tables` (one per
+separation) that the file adds to the entries; the reader ignores it too.
+
+Layout: one array of tables `[[bins.<obs>]]` per observable, one table per separation, with the keys
+`l`, `kind` (`"linear"`, `"log"` or `"explicit"`) and `n`, `x_max` (linear), `n`, `x_min`, `x_max` (log)
+or `edges` (explicit).
+"""
+function write_bins(path, bins; l, info = Dict{String,Any}(), report = nothing)
+    table = Dict{String,Any}()
+    for (name, bs) in pairs(bins)
+        length(bs) == length(l) ||
+            throw(ArgumentError("the bins of :$name have $(length(bs)) entries for $(length(l)) separations"))
+        entries = [bins_entry(b, Float64(lv)) for (b, lv) in zip(bs, l)]
+        report === nothing || foreach((e, r) -> merge!(e, r), entries, report[name])
+        table[String(name)] = entries
+    end
+    open(path, "w") do io
+        println(io, "# Histogram edges of the increment and circulation statistics (CompReS.write_bins).")
+        TOML.print(io, Dict{String,Any}("info" => Dict{String,Any}(info), "bins" => table); sorted = true)
+    end
+    return path
+end
+
+"""
+    read_bins(path) -> (bins, l)
+
+Read the bins file `path` of [`write_bins`](@ref) or [`estimate_bins`](@ref). `bins` is a
+`Dict{Symbol,Vector{StatBins}}`, one entry per separation; `l` is a `Dict{Symbol,Vector{Float64}}` of the
+separations of the entries. The function throws an `ArgumentError` for a missing file, a file without a
+`[bins]` table, and an entry with an unknown kind or a missing key.
+"""
+function read_bins(path)
+    isfile(path) || throw(ArgumentError("no bins file $path"))
+    data = TOML.parsefile(path)
+    haskey(data, "bins") || throw(ArgumentError("the bins file $path has no [bins] table"))
+    bins = Dict{Symbol,Vector{StatBins}}()
+    ls = Dict{Symbol,Vector{Float64}}()
+    for (name, entries) in data["bins"]
+        bins[Symbol(name)] = StatBins[bins_from_entry(e, path, name) for e in entries]
+        ls[Symbol(name)] = Float64[e["l"] for e in entries]
+    end
+    return (bins = bins, l = ls)
+end

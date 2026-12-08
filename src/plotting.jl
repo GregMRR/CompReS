@@ -87,6 +87,83 @@ The keyword `library` selects the plotting extension, `:Makie` or `:Plots`, as i
 animate_snapshots(outdir, file; library::Symbol = loaded_library(), kwargs...) =
     animate_snapshots(Val(library), outdir, file; kwargs...)
 
+"""
+    plot_statistics(outdir; observable, l, p = nothing, kind = :signed, file = "statistics_live.nc",
+                    watch = nothing, library) -> figure
+
+Plot the statistics of the observable `observable` (for example `:du_par`) at the separation nearest to `l`,
+from the statistics file `file` of the output directory `outdir` ([`read_statistics`](@ref)). `outdir` can
+also be the path of a statistics file. `p` is the list of moment orders of the kind `kind` (`:signed` or
+`:abs`) to plot; `nothing` selects every order of the file. Each order must be in the file.
+
+Panels:
+
+1. the moment density `x^p P(x)` (`kind = :signed`) or `|x|^p P(|x|)` (`kind = :abs`) at the bin centres,
+   one curve per `p`, each divided by its largest absolute value. A converged moment has a density that
+   falls to 0 inside the range of the edges;
+2. per `p`, the ratio of the moment of the histogram to the direct moment,
+   ```math
+   \\frac{1}{\\langle x^p\\rangle}\\sum_b P_b\\,\\frac{x_b^{p+1} - x_{b-1}^{p+1}}{p + 1},
+   ```
+   with the PDF `P_b` constant in each bin `[x_{b-1}, x_b)`; a ratio far from 1 tells that the bins
+   do not resolve the moment or that values lie outside the edges;
+3. in medium and heavy mode only: the running moment after `n` samples, divided by its last value,
+   against `n`. The panel reads the records of `statistics.nc` of `outdir` (or of `file`, when it has records).
+
+`watch = s` re-reads the files every `s` seconds with a `Timer` and updates the panels, for a run in
+progress; a read error (for example a file that the run is writing) gets one retry after `min(s, 1)` s,
+then a warning, and the panels keep the old values. The function returns at once; [`stop_watch`](@ref)`(fig)`
+stops the updates.
+
+The keyword `library` selects the plotting extension; only `:Makie` (loaded by `using CairoMakie` or
+`using GLMakie`) has a method, which returns a `Makie.Figure`. `library = :Plots` throws an `ArgumentError`.
+The function throws an `ArgumentError` for an observable or an order that the file does not have.
+"""
+plot_statistics(outdir; library::Symbol = loaded_library(), kwargs...) = plot_statistics(Val(library), outdir; kwargs...)
+
+plot_statistics(::Val{L}, outdir; kwargs...) where {L} =
+    throw(ArgumentError("plot_statistics has no method for library = :$L; load CairoMakie or GLMakie and use library = :Makie"))
+
+# Watched figures of plot_statistics: the figure => (timer, number of updates).
+const PLOT_WATCHES = IdDict{Any,Any}()
+
+"""
+    stop_watch(fig) -> Int
+
+Stop the updates of the figure `fig` of [`plot_statistics`](@ref) with `watch`, and return the number of
+updates that it made. A figure without updates returns 0.
+"""
+function stop_watch(fig)
+    w = pop!(PLOT_WATCHES, fig, nothing)
+    w === nothing && return 0
+    close(w.timer)
+    return w.updates[]
+end
+
+# Start a Timer that calls update() every `period` seconds for the figure fig. A failed call gets one retry
+# after min(period, 1) s, then a warning.
+function start_watch(update, fig, period::Real)
+    period > 0 || throw(ArgumentError("watch must be a positive number of seconds, not $period"))
+    haskey(PLOT_WATCHES, fig) && stop_watch(fig)
+    updates = Ref(0)
+    timer = Timer(period; interval = period) do _
+        try
+            update()
+            updates[] += 1
+        catch
+            sleep(min(period, 1))
+            try
+                update()
+                updates[] += 1
+            catch err
+                @warn "plot_statistics: the update failed twice; the panels keep the old values" exception = err
+            end
+        end
+    end
+    PLOT_WATCHES[fig] = (timer = timer, updates = updates)
+    return fig
+end
+
 # --- Readers shared by the extensions -------------------------------------------------------------------
 
 # The file `name` of the output directory `path`, or `path` itself when it is a file.
@@ -186,4 +263,54 @@ function animation_data(outdir, field, spectrum, decades)
     top = maximum(values)
     limits = (top * 10.0^(-decades), 10 * top)
     return (; files, colors, spectra = (; spectra.time, spectra.k, spectra.k_max, values, limits))
+end
+
+# Moment of order p of the histogram with edges e and PDF P (constant in each bin): Σ_b P_b ∫ x^p dx.
+histogram_moment(e, P, p) = sum(P[b] * (e[b + 1]^(p + 1) - e[b]^(p + 1)) / (p + 1) for b in eachindex(P))
+
+# The data of the panels of plot_statistics: the separation, the orders, the bin centres and the normalised
+# moment densities per order, the ratio of the histogram moment to the direct moment per order, the number
+# of samples, and the running moments (n, normalised values per order) or nothing.
+function statistics_plot_data(outdir, file, observable::Symbol, l::Real, p, kind::Symbol)
+    kind in (:signed, :abs) || throw(ArgumentError("kind must be :signed or :abs, not :$kind"))
+    path = output_file(outdir, file)
+    s = read_statistics(path)
+    haskey(s.observables, observable) ||
+        throw(ArgumentError("$path has no observable :$observable; it has $(keys(s.observables))"))
+    o = s.observables[observable]
+    li = argmin(abs.(s.l .- l))
+    orders = kind === :signed ? o.p_signed : o.p_abs
+    selected = p === nothing ? collect(orders) : collect(p)
+    q = map(selected) do v
+        k = findfirst(==(v), orders)
+        k === nothing && throw(ArgumentError("$path has no $kind moment of order $v for :$observable; it has $orders"))
+        k
+    end
+    direct = (kind === :signed ? o.signed : o.abs)[q, li]
+    e, P = kind === :signed ? (o.edges[li], o.pdf[li]) : (o.abs_edges[li], o.pdf_abs[li])
+    x = (e[1:(end - 1)] .+ e[2:end]) ./ 2
+    density = map(selected) do v
+        g = (kind === :signed ? x .^ v : abs.(x) .^ v) .* P
+        m = maximum(abs, g; init = 0.0)
+        m > 0 ? g ./ m : g
+    end
+    ratio = [histogram_moment(e, P, v) / d for (v, d) in zip(selected, direct)]
+    records = isdir(outdir) ? joinpath(outdir, "statistics.nc") : path
+    running = nothing
+    if isfile(records)
+        r = records == path ? s : read_statistics(records)
+        if r.mode !== :light && r.n_samples > 0 && haskey(r.observables, observable)
+            ro = r.observables[observable]
+            m = kind === :signed ? ro.records.moment_signed : ro.records.moment_abs
+            rorders = kind === :signed ? ro.p_signed : ro.p_abs
+            n = 1:size(m, 3)
+            running = (n = collect(n), values = map(selected) do v
+                k = findfirst(==(v), rorders)
+                k === nothing && return fill(NaN, length(n))
+                c = cumsum(m[k, li, :]) ./ n
+                iszero(c[end]) ? c : c ./ c[end]
+            end)
+        end
+    end
+    return (; l = s.l[li], p = selected, kind, x, density, ratio, n_samples = s.n_samples, running)
 end

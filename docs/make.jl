@@ -3,7 +3,7 @@ using Documenter
 using CompReS
 
 # Plotting functions form their own API section, wherever the source file defines them.
-const PLOT_NAMES = (:plot_field, :plot_spectrum, :plot_global, :animate_snapshots)
+const PLOT_NAMES = (:plot_field, :plot_spectrum, :plot_global, :animate_snapshots, :plot_statistics, :stop_watch)
 isplot(x) = x isa Union{Function,Type} && nameof(x) in PLOT_NAMES
 notplot(x) = !isplot(x)
 

@@ -87,7 +87,33 @@ julia --project=benchmark benchmark/predict.jl --N=2048 --model=compressible --d
 ```
 
 The prediction covers `step!` only; forcing, diagnostics and output add to it.
+The options `--stat_period`, `--stat_sample_time` and `--stat_device` add the cost of the statistics (see below).
 `benchmark/cpu_kernel.jl` compares one kernel under the KernelAbstractions `CPU()` backend with a `Threads.@threads` loop.
+
+### Statistics benchmark
+
+`benchmark/statistics.jl` measures the cost of one statistics sample of the `STATISTICS` output and recommends its `device`.
+It takes the grid (`--N`, `--model`, `--T`), the sampling (`--period`, `--dt`) and the settings of the statistics (`--n_l`, `--p`, `--n_bins`, `--observables`).
+`--p=6,8` means the signed orders `1:6` and the absolute orders `1:8`; `--p=signed=1,2,3:abs=1.5,2` gives explicit lists.
+
+```
+julia --project=benchmark -t auto benchmark/statistics.jl --N=1024 --model=incompressible --T=Float32 \
+    --period=0.05 --dt=1e-4
+```
+
+The script times one sample on a random velocity, on the CPU with all threads and on the GPU, as the median of several calls after warm-up.
+It reads the GPU time per step from the fit in `benchmark/results/<machine>.toml`; without an entry it measures a few steps.
+Read the output in this order:
+
+- `sample time CPU` and `GPU`: the cost of one sample.
+- `GPU time/period`: the steps per period times the time per step. This is the time the GPU needs between two samples.
+- `recommendation`: `:cpu_async` when the CPU sample is shorter than `GPU time/period`, so the CPU sample hides behind the GPU steps. Otherwise `:stepper`: the CPU sample would make the stepper wait, and the sample on the GPU is cheaper.
+- `cost per period`: the time that the statistics add to each period with the recommended device.
+- `offline`: the cost per snapshot of `gather_statistics`, the read of one snapshot file plus one sample, on the CPU and on the GPU.
+
+The recommendation holds for the machine of the result file and for the given `--period`; a shorter period favours `:stepper`.
+The last `predict.jl` line of the output gives the arguments `--stat_period`, `--stat_sample_time` and `--stat_device`.
+They add the statistics to the prediction: `stepper` adds one sample time per period; `cpu_async` adds only the part of the CPU sample that exceeds the GPU steps of one period.
 
 ### Scaling with the resolution
 

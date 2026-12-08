@@ -15,7 +15,8 @@ it in `outdir/statistics.nc` and the live file `outdir/statistics_live.nc` ([`wr
 - `period`: the sampling period in time units. The samples lie at the steps nearest to the multiples
   ``jP`` of the period ``P`` (see [`run!`](@ref)).
 - `p`, `l`, `n_l`, `bins`: the moment orders, the separations and the histogram edges of
-  [`StatisticsWorkspace`](@ref). `bins` has no default.
+  [`StatisticsWorkspace`](@ref). `bins` has no default. A path of a bins file ([`estimate_bins`](@ref))
+  is stored as an absolute path; the constructor throws an `ArgumentError` when the file does not exist.
 - `mode`: `:light`, `:medium` or `:heavy` (see [`create_statistics`](@ref)).
 - `device`: `:stepper` samples on the device of the time stepper, between two steps. `:cpu_async`, with a
   GPU stepper only, copies ``\\hat u_x, \\hat u_y`` to the host and samples on the CPU in a task while the
@@ -43,6 +44,7 @@ function StatisticsOutput(; period::Real, p = default_moments(), l = nothing, n_
     (period > 0 && isfinite(period)) || throw(ArgumentError("the statistics period must be positive, got $period"))
     bins === nothing &&
         throw(ArgumentError("StatisticsOutput needs histogram edges: give bins = (observable = bins per l, …)"))
+    bins isa AbstractString && (isfile(bins) || throw(ArgumentError("no bins file $bins")); bins = abspath(bins))
     moment_orders(p)
     n_l >= 2 || throw(ArgumentError("n_l must be at least 2, got $n_l"))
     mode in STATISTICS_MODES || throw(ArgumentError("the statistics mode must be one of $STATISTICS_MODES, got :$mode"))

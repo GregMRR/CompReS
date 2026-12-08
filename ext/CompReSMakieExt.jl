@@ -5,7 +5,7 @@ module CompReSMakieExt
 using Makie
 using CompReS
 using CompReS: output_file, snapshot_file, snapshot_field, color_range, read_spectra, record_index, log_values,
-    read_global, panel_layout, animation_data
+    read_global, panel_layout, animation_data, statistics_plot_data, start_watch
 
 colormap(symmetric) = symmetric ? :balance : :viridis
 
@@ -74,6 +74,36 @@ function CompReS.animate_snapshots(::Val{:Makie}, outdir, file; field::Symbol = 
         frame[] = snapshot_field(snapshot, field)
     end
     return file
+end
+
+function CompReS.plot_statistics(::Val{:Makie}, outdir; observable::Symbol, l::Real, p = nothing, kind::Symbol = :signed,
+                                 file::AbstractString = "statistics_live.nc", watch::Union{Nothing,Real} = nothing)
+    load() = statistics_plot_data(outdir, file, observable, l, p, kind)
+    data = Observable(load())
+    d = data[]
+    density_label = kind === :signed ? "x^p P(x) / max" : "|x|^p P(|x|) / max"
+    has_running = d.running !== nothing
+    fig = Figure(; size = (has_running ? 1500 : 1000, 450))
+    title = lift(d -> "$observable, l = $(round(d.l; sigdigits = 4)), $(d.n_samples) samples", data)
+    ax1 = Axis(fig[1, 1]; xlabel = kind === :signed ? "x" : "|x|", ylabel = density_label, title)
+    for (k, v) in enumerate(d.p)
+        lines!(ax1, lift(d -> Point2f.(d.x, d.density[k]), data); label = "p = $v")
+    end
+    axislegend(ax1; position = :lt)
+    ax2 = Axis(fig[1, 2]; xlabel = "p", ylabel = "histogram moment / direct moment", title = "$kind moments")
+    hlines!(ax2, [1.0]; color = :gray, linestyle = :dash)
+    scatterlines!(ax2, lift(d -> Point2f.(Float64.(d.p), d.ratio), data))
+    axes = [ax1, ax2]
+    if has_running
+        ax3 = Axis(fig[1, 3]; xlabel = "samples", ylabel = "running moment / last value", title = "convergence")
+        for (k, v) in enumerate(d.p)
+            lines!(ax3, lift(d -> Point2f.(d.running.n, d.running.values[k]), data); label = "p = $v")
+        end
+        push!(axes, ax3)
+    end
+    on(_ -> foreach(autolimits!, axes), data)
+    watch === nothing || start_watch(() -> (data[] = load()), fig, watch)
+    return fig
 end
 
 end

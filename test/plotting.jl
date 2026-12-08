@@ -1,6 +1,7 @@
 # Tests of the plotting extensions (WP-15, ADR-0012, ADR-0029): each plotting function returns a figure in
 # CompReSMakieExt (through CairoMakie) and CompReSPlotsExt (through Plots with the headless GR backend), and
-# animate_snapshots writes a file. Plotting runs on the CPU, so the tests run on the CPU backend only.
+# animate_snapshots writes a file; plot_statistics (Makie only) plots a light and a medium statistics file and
+# updates its panels in watch mode. Plotting runs on the CPU, so the tests run on the CPU backend only.
 module PlottingTests
 
 ENV["GKSwstype"] = "100"   # GR without a display
@@ -23,6 +24,36 @@ function tiny_run(dir; compressible)
     return dir
 end
 
+# A statistics file of mode `mode` and its live file in `dir`, with `n` samples of a field of three modes whose
+# amplitudes depend on the sample; returns the open file and what write_sample! needs to add a sample.
+function statistics_files(dir; mode, n = 2)
+    g = Grid(; Lx = 2π, Ly = 2π, Nx = 16, Ny = 16)
+    sw = StatisticsWorkspace(g; p = (du_par = (signed = 1:4, abs = [1.0, 2.0]), Gamma = (signed = [2],)),
+                             l = [2π / 16, 4π / 16], bins = (du_par = LinearBins(200, 6.0), Gamma = LinearBins(200, 6.0)))
+    acc = StatisticsAccumulator(sw)
+    parameters = Dict{String,Any}("float_type" => "Float64", "model" => Dict{String,Any}("type" => "IncompressibleModel"))
+    sf = create_statistics(joinpath(dir, "statistics.nc"), acc; mode, parameters,
+                           live = joinpath(dir, "statistics_live.nc"))
+    for k in 1:n
+        write_sample!(sf, acc, sw, g, k)
+    end
+    return sf, acc, sw, g
+end
+
+function write_sample!(sf, acc, sw, g, k)
+    ux = zeros(ComplexF64, 9, 16)
+    uy = zeros(ComplexF64, 9, 16)
+    ux[2, 1] = (1 + k / 4) / 2
+    ux[3, 2] = cis(0.3k) * 0.6 / 2
+    uy[1, 3] = uy[1, 15] = 0.5k / 2
+    sample_statistics!(acc, enforce_hermitian!(ux, g), enforce_hermitian!(uy, g), sw)
+    write_statistics!(sf, acc; time = 0.1k, step = 10k, index = k)
+    return sf
+end
+
+# Title of the first axis of a Makie figure.
+first_title(fig) = only(filter(c -> c isa CairoMakie.Axis, fig.content[1:1])).title[]
+
 function run_tests(backend)
     Main.is_cpu(backend) || return
     @testset "plotting" begin
@@ -39,6 +70,57 @@ function run_tests(backend)
             mktempdir() do dir
                 tiny_run(dir; compressible = false)
                 @test_throws ArgumentError plot_field(dir)
+            end
+        end
+        @testset "plot_statistics" begin
+            for mode in (:light, :medium)
+                mktempdir() do dir
+                    sf, = statistics_files(dir; mode)
+                    close(sf)
+                    for file in ("statistics_live.nc", "statistics.nc"), kind in (:signed, :abs)
+                        fig = plot_statistics(dir; observable = :du_par, l = 0.4, kind, file, library = :Makie)
+                        @test fig isa CairoMakie.Figure
+                        # The medium file adds the panel of the running moments.
+                        @test count(c -> c isa CairoMakie.Axis, fig.content) == (mode === :medium ? 3 : 2)
+                    end
+                    d = CompReS.statistics_plot_data(dir, "statistics_live.nc", :du_par, 0.4, [2, 4], :signed)
+                    @test d.l ≈ 2π / 16
+                    @test d.p == [2, 4]
+                    @test d.n_samples == 2
+                    @test all(r -> abs(r - 1) < 0.05, d.ratio)
+                    @test all(g -> maximum(abs, g) ≈ 1, d.density)
+                    a = CompReS.statistics_plot_data(joinpath(dir, "statistics.nc"), "", :du_par, 0.8, nothing, :abs)
+                    @test a.p == [1.0, 2.0] && a.l ≈ 4π / 16
+                    if mode === :medium
+                        @test a.running.n == [1, 2] && all(v -> v[end] ≈ 1, a.running.values)
+                    else
+                        @test a.running === nothing
+                    end
+                    @test plot_statistics(joinpath(dir, "statistics.nc"); observable = :Gamma, l = 0.2, library = :Makie) isa
+                          CairoMakie.Figure
+                    @test_throws ArgumentError plot_statistics(dir; observable = :du_perp, l = 0.4, library = :Makie)
+                    @test_throws ArgumentError plot_statistics(dir; observable = :du_par, l = 0.4, p = [7], library = :Makie)
+                    @test_throws ArgumentError plot_statistics(dir; observable = :du_par, l = 0.4, kind = :odd, library = :Makie)
+                    @test_throws ArgumentError plot_statistics(dir; observable = :du_par, l = 0.4, library = :Plots)
+                end
+            end
+            @testset "watch mode" begin
+                mktempdir() do dir
+                    sf, acc, sw, g = statistics_files(dir; mode = :medium)
+                    fig = plot_statistics(dir; observable = :du_par, l = 0.4, watch = 0.1, library = :Makie)
+                    @test occursin("2 samples", first_title(fig))
+                    write_sample!(sf, acc, sw, g, 3)
+                    for _ in 1:100
+                        occursin("3 samples", first_title(fig)) && break
+                        sleep(0.1)
+                    end
+                    @test occursin("3 samples", first_title(fig))
+                    @test count(c -> c isa CairoMakie.Axis, fig.content) == 3
+                    @test stop_watch(fig) >= 1
+                    @test isempty(CompReS.PLOT_WATCHES)
+                    @test stop_watch(fig) == 0
+                    close(sf)
+                end
             end
         end
         @testset "$library, compressible = $compressible" for library in (:Makie, :Plots), compressible in (false, true)

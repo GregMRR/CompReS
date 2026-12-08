@@ -77,10 +77,16 @@ export StatisticsFile, create_statistics, write_statistics!, continue_statistics
 include("statistics/online.jl")
 export StatisticsOutput
 
+include("statistics/offline.jl")
+export gather_statistics
+
+include("statistics/bins_estimate.jl")
+export estimate_bins, write_bins, read_bins
+
 include("simulation.jl")
 export Simulation, set_initial_condition!, run!, restart!
 
 include("plotting.jl")
-export plot_field, plot_spectrum, plot_global, animate_snapshots
+export plot_field, plot_spectrum, plot_global, animate_snapshots, plot_statistics, stop_watch
 
 end
