@@ -50,6 +50,7 @@ Data flow of a run: `Simulation` (`src/simulation.jl`) builds a `Problem` (grid,
 ## Commands
 - All blocking tests: `julia --project -e 'using Pkg; Pkg.test()'` (CPU always, CUDA when `CUDA.functional()`).
 - One test file: `julia --project=test test/runtests.jl <name>` (`<name>` is the file name without `.jl`; `test/Project.toml` loads CompReS from `..`).
+- Threaded tests: start Julia with `-t 2` (`julia -t 2 --project -e 'using Pkg; Pkg.test()'`; `Pkg.test` passes the thread count to the test process). The `:cpu_async` statistics test needs it and CUDA; with one thread it is skipped.
 - Acceptance animation (about 2 min on CUDA): `julia --project=test test/acceptance/crossed_kolmogorov.jl`.
 - Non-blocking tier: `julia --project=test test/nonblocking/runtests.jl`.
 - AMD tier (needs AMD hardware): `julia --project=test test/amdgpu/runtests.jl`.

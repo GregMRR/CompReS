@@ -74,6 +74,9 @@ export read_velocity!, snapshot_grid, read_run_id
 include("statistics/storage.jl")
 export StatisticsFile, create_statistics, write_statistics!, continue_statistics, read_statistics
 
+include("statistics/online.jl")
+export StatisticsOutput
+
 include("simulation.jl")
 export Simulation, set_initial_condition!, run!, restart!
 

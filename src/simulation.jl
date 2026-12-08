@@ -1,7 +1,7 @@
 # Simulation driver: set-up, initial condition, time loop with sampling, safeguards, runtime log and restart
 # (WP-13, ADR-0009, ADR-0010, ADR-0027).
 
-const OUTPUT_CLASSES = (:GLOBAL, :SPECTRAL, :FIELDS)
+const OUTPUT_CLASSES = (:GLOBAL, :SPECTRAL, :FIELDS, :STATISTICS)
 
 """
     Simulation(grid::Grid{T}, model; forcing = NoForcing(), scheme = RK4(), integrating_factor = true, Δt,
@@ -20,7 +20,8 @@ with the density ``\\rho = 1`` in the compressible model.
 Keywords:
 
 - `outputs`: a `NamedTuple` with one [`Output`](@ref) per sampled output class, under the keys `GLOBAL`,
-  `SPECTRAL` and `FIELDS`. A class that is absent writes no file.
+  `SPECTRAL` and `FIELDS`, and a [`StatisticsOutput`](@ref) under the key `STATISTICS`. A class that is absent
+  writes no file. With `STATISTICS`, the constructor allocates the buffers of the statistics core once.
 - `max_walltime`: the wall-clock time in seconds after which [`run!`](@ref) writes a snapshot and stops.
 - `n_check`: the number of steps between two checks of the state (see [`run!`](@ref)).
 - `C_stop`: the largest CFL number that the checks accept. The CFL number is
@@ -34,7 +35,8 @@ Keywords:
 - `overwrite`: `true` lets a new run delete the output files of another run in `outdir`.
 
 The constructor throws an `ArgumentError` for `Δt ≤ 0`, `n_check < 1`, `C_stop ≤ 0`, `max_walltime < 0`, an
-unknown output class or diagnostic name, a compressive forcing with the incompressible model
+unknown output class or diagnostic name, a `STATISTICS` setting that the grid rejects (edges, separations)
+or `device = :cpu_async` with a CPU grid, a compressive forcing with the incompressible model
 ([`Problem`](@ref)), and for [`SSPRK3`](@ref) with the integrating factor when its growth factor
 ``e^{\\sigma\\Delta t/2}`` overflows the float type `T` on the largest linear rate ``\\sigma``. It warns when a
 forced run uses [`Euler`](@ref) or [`RK2`](@ref): both are unstable on undamped oscillating modes.
@@ -44,7 +46,7 @@ The fields that a user reads are `grid`, `problem` (the [`Problem`](@ref)), `sta
 `run_id`, the run identity: a UUID string that every output file carries as the attribute `run_run_id`
 ([`read_run_id`](@ref)). The constructor and [`set_initial_condition!`](@ref) create a new one.
 """
-mutable struct Simulation{T<:AbstractFloat,G<:Grid,P<:Problem,S<:State,W<:Workspace,O<:NamedTuple,D<:NamedTuple}
+mutable struct Simulation{T<:AbstractFloat,G<:Grid,P<:Problem,S<:State,W<:Workspace,O<:NamedTuple,D<:NamedTuple,ST}
     const grid::G
     const problem::P
     const state::S
@@ -59,6 +61,7 @@ mutable struct Simulation{T<:AbstractFloat,G<:Grid,P<:Problem,S<:State,W<:Worksp
     const profile::Bool
     const overwrite::Bool
     const timer::TimerOutput
+    const statistics::ST
     cfl::T
     new_run::Bool
     next_snapshot::Int
@@ -106,18 +109,25 @@ function Simulation(grid::Grid{T}, model; forcing = NoForcing(), scheme::RungeKu
     max_walltime >= 0 || throw(ArgumentError("max_walltime must be nonnegative, got $max_walltime"))
     all(in(OUTPUT_CLASSES), keys(outputs)) ||
         throw(ArgumentError("the output classes are $OUTPUT_CLASSES, got $(keys(outputs))"))
-    all(o -> o isa Output, outputs) || throw(ArgumentError("each output class takes an Output"))
+    for (class, output) in pairs(outputs)
+        class === :STATISTICS ?
+            (output isa StatisticsOutput || throw(ArgumentError("the output class STATISTICS takes a StatisticsOutput"))) :
+            (output isa Output || throw(ArgumentError("the output class $class takes an Output")))
+    end
     problem = Problem(grid, model, convert_float(T, forcing))
     state = State(rest_fields(grid, problem.model))
     timer = TimerOutput()
-    ws = Workspace(grid, state; scheme, integrating_factor, timer = profile ? timer : nothing)
+    statistics = haskey(outputs, :STATISTICS) && outputs.STATISTICS.device === :stepper
+    ws = Workspace(grid, state; scheme, integrating_factor, timer = profile ? timer : nothing,
+                   statistics = Val(statistics))
     check_growth_factor(ws.stepper, problem.rates, T(Δt))
     forcing isa NoForcing || !(scheme isa Union{Euler,RK2}) ||
         @warn "$(nameof(typeof(scheme))) is unstable on undamped oscillating modes; use SSPRK3 or RK4 for a forced run"
     classes = filter(class -> haskey(outputs, class), (:GLOBAL, :SPECTRAL))
     diagnostics = NamedTuple{classes}(map(class -> selected_diagnostics(outputs[class], class, problem.model), classes))
+    driver = statistics_driver(outputs, grid, problem.forcing, ws)
     return Simulation(grid, problem, state, ws, T(Δt), outputs, diagnostics, String(outdir), Float64(max_walltime),
-                      Int(n_check), T(C_stop), profile, overwrite, timer, T(NaN), true, 0, -1, 0, nothing,
+                      Int(n_check), T(C_stop), profile, overwrite, timer, driver, T(NaN), true, 0, -1, 0, nothing,
                       new_run_id())
 end
 
@@ -147,6 +157,7 @@ function set_initial_condition!(sim::Simulation, fields::NamedTuple)
     sim.state.n = 0
     sim.new_run = true
     sim.next_snapshot = 0
+    sim.snapshot_step = -1
     sim.upscaled_from = nothing
     sim.run_id = new_run_id()
     return sim
@@ -179,6 +190,9 @@ function restart!(sim::Simulation, path; upscale::Bool = false)
     read_snapshot!(sim.state, sim.problem, sim.workspace, path; upscale)
     NCDataset(path) do ds
         sim.next_snapshot = Int(ds.attrib["snapshot_index"]) + 1
+        # The snapshot of this state in outdir, which a stop of the next segment does not write again.
+        in_outdir = samefile(dirname(abspath(path)), fields_dir(sim))
+        sim.snapshot_step = !upscale && in_outdir ? Int(ds["n"][]) : -1
         if upscale
             sim.run_id = new_run_id()
         elseif haskey(ds.attrib, "run_run_id")
@@ -356,6 +370,20 @@ rates `inj_*` are NaN, because no step has run (ADR-0019). GLOBAL and SPECTRAL a
 `spectral.nc`; FIELDS writes the snapshot `fields/snap_NNNNNN.nc`, numbered by the snapshot index, and
 `params.toml` holds the [`parameters`](@ref) with the driver settings under `run`.
 
+**Statistics.** The class STATISTICS ([`StatisticsOutput`](@ref)) follows another rule, so that a restart with
+another ``\\Delta t`` neither loses nor repeats a period multiple (ADR-0035). The file `statistics.nc`
+stores `last_index`, the period index of the last statistics sample. Step ``n`` samples when
+``\\lfloor (t_n + \\Delta t/2)/P \\rfloor > `` `last_index`, and then sets `last_index` to that value.
+STATISTICS takes no sample at ``t_0``. A new statistics file starts at
+`last_index` ``= \\max(\\lfloor (t_0 + \\Delta t/2)/P \\rfloor, j_\\mathrm{start} - 1)``, with
+``j_\\mathrm{start} = \\lceil (t_\\mathrm{start} - \\Delta t/2)/P \\rceil``. Each sample updates the live file
+`statistics_live.nc`. At each sample the run checks the period: it warns once per call when ``P`` lies
+outside ``[0.1, 1]\\,T_\\mathrm{eddy}``, with ``T_\\mathrm{eddy} = 2\\pi/(\\bar k_f U_\\mathrm{rms})``,
+``U_\\mathrm{rms} = \\langle|\\mathbf{u}|^2\\rangle^{1/2}`` (grid mean, without density weight) and
+``\\bar k_f`` the mean ``|\\mathbf{k}|`` of the forced modes. Without forcing or at ``U_\\mathrm{rms} = 0`` it
+skips the check. With `device = :cpu_async`, the sample runs in a task; `run!` waits for it before the
+next sample and before it closes the files, and rethrows its error.
+
 **Checks.** At ``t_0`` and every `n_check` steps, before the sampling, the run checks the state fields: every
 value finite (not NaN or Inf), the density positive at every grid point (compressible model), and the CFL
 number of [`Simulation`](@ref) at most `C_stop`. On a failure, `run!` writes a snapshot of the failed state
@@ -363,17 +391,22 @@ and throws an `ErrorException` that names the failure.
 
 **Walltime.** After each step, and at ``t_0``, a wall-clock time since the call of at least `max_walltime`
 writes a snapshot and ends the call normally. A run with a STATISTICS output also writes a snapshot when it
-reaches `t_end`. No stop writes a second snapshot of a step that FIELDS has just sampled.
+reaches `t_end`. No stop writes a second snapshot of a step that already has one: a step that FIELDS has
+sampled, a stop of an earlier call, or the snapshot of `outdir` that [`restart!`](@ref) has read.
 
 **Files of a run.** After [`set_initial_condition!`](@ref) (or at rest), `run!` starts a new run: it creates
 the files, and it throws an `ArgumentError` when `outdir` holds the files of another run, unless
 `overwrite = true`, which deletes them first. After [`restart!`](@ref) or a previous `run!`, the run continues:
 `global.nc` and `spectral.nc` keep their records of the steps before ``n_0`` and drop the rest; `run.log`
-gets a new segment.
+gets a new segment. `statistics.nc` continues from step ``n_0`` ([`continue_statistics`](@ref)): another
+run identity, setting or physical parameter throws an `ArgumentError`, and so does a light-mode or
+medium-mode file with samples after ``n_0``; a heavy-mode file drops them.
 
 **Runtime log.** `run.log` holds a header per call, one progress line per FIELDS sample, the stop reason,
 and the TimerOutputs table, rewritten at each FIELDS sample and at the stop. The table times the steps, the
 checks, and each output class, with one entry per diagnostic; the remainder of a class is its file output.
+STATISTICS adds a header line with its mode and the record size, and the entry `STATISTICS wait`, the
+time that `run!` waits for a pending `:cpu_async` sample.
 With `profile = true`, it also times the tasks of [`step!`](@ref).
 
 The function throws an `ArgumentError` for `t_end` before the current time.
@@ -382,7 +415,8 @@ function run!(sim::Simulation{T}; t_end::Real) where {T}
     start = time()
     (; state, problem, workspace) = sim
     t_end >= state.t || throw(ArgumentError("t_end = $t_end lies before the current time $(state.t)"))
-    if sim.new_run
+    new_run = sim.new_run
+    if new_run
         files = run_files(sim)
         isempty(files) || sim.overwrite ||
             throw(ArgumentError("$(sim.outdir) holds the output of another run; choose another outdir or set overwrite = true"))
@@ -397,16 +431,20 @@ function run!(sim::Simulation{T}; t_end::Real) where {T}
     classes = keys(sim.diagnostics)
     datasets = NamedTuple{classes}(map(class -> open_class(sim, class, run), classes))
     sim.new_run = false
-    sim.snapshot_step = -1
+    new_run && (sim.snapshot_step = -1)
     segment = (; datasets, run, start,
                diagnostics = map(d -> [name => TimedDiagnostic(f, sim.timer, String(name)) for (name, f) in d],
                                  sim.diagnostics))
     t₀, n₀, Δt = Float64(state.t), state.n, Float64(sim.Δt)
     s_end = max(0, ceil(Int, (t_end - t₀) / Δt - 1 / 2))
     stop = "t_end = $t_end reached"
+    driver = sim.statistics
     try
+        isnothing(driver) ||
+            write_log!(sim, open_statistics!(driver, sim.outdir, problem, state, sim.Δt, sim.run_id, run, new_run))
         check!(sim, segment, 0)
-        foreach(class -> sample!(sim, segment, class), keys(sim.outputs))
+        # STATISTICS takes no sample at the first step of a segment.
+        foreach(class -> class === :STATISTICS || sample!(sim, segment, class), keys(sim.outputs))
         for s in 1:s_end
             time() - start >= sim.max_walltime && break
             @timeit sim.timer "step" begin
@@ -417,10 +455,13 @@ function run!(sim::Simulation{T}; t_end::Real) where {T}
             state.t = T(t)
             check!(sim, segment, s)
             for (class, output) in pairs(sim.outputs)
+                class === :STATISTICS && continue
                 period_index(t, output.period, Δt) > period_index(t_previous, output.period, Δt) &&
                     sample!(sim, segment, class)
             end
+            isnothing(driver) || statistics_step!(driver, state, workspace, sim.timer, t, Δt)
         end
+        isnothing(driver) || wait_statistics!(driver, sim.timer)
         if state.n - n₀ < s_end
             stop = "max_walltime = $(sim.max_walltime) s reached"
             sim.snapshot_step == state.n || write_snapshot!(sim, segment)
@@ -432,6 +473,7 @@ function run!(sim::Simulation{T}; t_end::Real) where {T}
         stop = "error: $(sprint(showerror, e))"
         rethrow()
     finally
+        isnothing(driver) || close_statistics!(driver)
         foreach(close, datasets)
         write_log!(sim, "stop: $stop; " * progress_line(sim, start))
     end

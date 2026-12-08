@@ -230,6 +230,9 @@ function write_live(sf::StatisticsFile, acc::StatisticsAccumulator)
     tmp = sf.live * ".tmp"
     attrs = copy(sf.attributes)
     attrs["mode"] = "light"
+    # An existing file stops HDF5 from printing its error stack in a thread other than the first, when
+    # NetCDF probes a missing path (the :cpu_async task writes the live file).
+    touch(tmp)
     ds = new_statistics_dataset(tmp, acc, :light, attrs)
     try
         write_light!(ds, acc, sf.last_step, sf.last_index)
