@@ -19,3 +19,7 @@ run!(sim; t_end = 1.0)
 
 Run the tests with `julia --project -e 'using Pkg; Pkg.test()'`.
 Build the docs with `julia --project=docs docs/make.jl`.
+
+## License
+
+MIT; see [`LICENSE`](LICENSE).
