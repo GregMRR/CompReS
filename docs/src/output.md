@@ -26,6 +26,7 @@ The multiples refer to `t = 0`, so a restart keeps the sampling times.
 - Variable `step` (`Int64`): the step number of each record.
 - The writer flushes each record, so a run that stops at its walltime leaves complete records.
 - The injection rates `inj_*` are NaN at `t₀`, because no step has run. The variables have no `_FillValue` attribute.
+- For [`FixedAmplitudeForcing`](@ref), `inj_E_kin` and `inj_Z` are the signed changes at the end-of-step velocity reset divided by the time step.
 
 ## `spectral.nc`
 
@@ -40,12 +41,15 @@ The multiples refer to `t = 0`, so a restart keeps the sampling times.
 - Dimensions `x` and `y`; variables `x` and `y` (grid-point coordinates).
 - Physical fields `ux`, `uy` and, in the compressible model, `rho`.
 - Scalars `t` (type `T`) and `n` (`Int64`, the step).
-- One variable `forcing_<name>` for each entry of the forcing state. A complex vector has the dimension `(complex = 2, index)`, with real parts and imaginary parts. The seed is the attribute `forcing_seed`.
-- A snapshot is also the restart input. [`restart!`](@ref) rejects a file with another grid size, forcing type, forcing seed or field set.
-  A restart reproduces the state to round-off and the forcing sequence exactly.
+- Forcing state uses `forcing_<name>` variables. A complex vector has the dimension `(complex = 2, index)`, with real parts and imaginary parts. The seed is the attribute `forcing_seed`.
+  Fixed-amplitude forcing records the target in the `forcing_amplitude` attribute and saves the forced wavevectors and redraw clock as variables.
+- A compatible plain [`restart!`](@ref) restores the velocity spectrum to round-off and reproduces the forcing sequence exactly for the same future time steps.
 
 A restart writes the restored state again as the next snapshot index, because every run segment samples FIELDS at `t₀`.
 `global.nc` and `spectral.nc` keep the records of steps before the restart step and drop the rest, so the time axis stays monotonic.
+With `restore_forcing = false`, the snapshots written after restart describe the configured forcing and carry a new run identity.
+Existing GLOBAL and SPECTRAL records can include steps before the switch.
+Use a fresh statistics file for the new run identity.
 
 ## Parameters
 

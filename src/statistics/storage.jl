@@ -351,6 +351,18 @@ function check_statistics(ds, path, acc::StatisticsAccumulator, attrs)
     return nothing
 end
 
+function check_statistics_restart(ds, path, acc, attrs, mode, n₀)
+    check_statistics(ds, path, acc, attrs)
+    last_step, last_index = Int64(ds["last_step"][]), Int64(ds["last_index"][])
+    if mode !== :heavy && last_step > n₀
+        throw(ArgumentError(
+            "the statistics file $path ($mode mode) holds samples up to step $last_step, after the restart " *
+            "step $n₀; the cumulative histograms cannot drop them. Restart from a snapshot at or after step " *
+            "$last_step, use heavy mode, or choose a new statistics file"))
+    end
+    return last_step, last_index
+end
+
 """
     continue_statistics(path, acc::StatisticsAccumulator; mode = :light, parameters, run_id = nothing,
                         settings = (;), n₀ = typemax(Int), live = nothing) -> StatisticsFile
@@ -385,14 +397,9 @@ function continue_statistics(path, acc::StatisticsAccumulator; mode::Symbol = :l
     ds = NCDataset(path, "a")
     local last_step, last_index
     try
-        check_statistics(ds, path, acc, attrs)
+        last_step, last_index = check_statistics_restart(ds, path, acc, attrs, mode, n₀)
         attrs = file_attributes(ds)
-        last_step, last_index = Int64(ds["last_step"][]), Int64(ds["last_index"][])
         if mode !== :heavy
-            last_step > n₀ && throw(ArgumentError(
-                "the statistics file $path ($mode mode) holds samples up to step $last_step, after the restart " *
-                "step $n₀; the cumulative histograms cannot drop them. Restart from a snapshot at or after step " *
-                "$last_step, use heavy mode, or choose a new statistics file"))
             read_light!(acc, ds)
         else
             steps = Vector{Int64}(ds["step"][:])

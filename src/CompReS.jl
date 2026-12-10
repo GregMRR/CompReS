@@ -43,7 +43,7 @@ include("nonlinear_incompressible.jl")
 export Problem, NoForcing, rhs!
 
 include("forcing.jl")
-export band, modes, support, KolmogorovForcing, OUForcing, RandomPhaseForcing, mode_count
+export band, modes, support, KolmogorovForcing, OUForcing, RandomPhaseForcing, FixedAmplitudeForcing, mode_count
 
 include("nonlinear_compressible.jl")
 

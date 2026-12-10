@@ -41,6 +41,8 @@ or `device = :cpu_async` with a CPU grid, a compressive forcing with the incompr
 ``e^{\\sigma\\Delta t/2}`` overflows the float type `T` on the largest linear rate ``\\sigma``. It warns when a
 forced run uses [`Euler`](@ref) or [`RK2`](@ref): both are unstable on undamped oscillating modes.
 
+[`FixedAmplitudeForcing`](@ref) requires `Δt` to be positive and finite in the grid type `T`.
+
 The fields that a user reads are `grid`, `problem` (the [`Problem`](@ref)), `state` (the [`State`](@ref)),
 `workspace` (the [`Workspace`](@ref)), `Δt`, `C_stop`, `cfl`, the CFL number of the last check, and
 `run_id`, the run identity: a UUID string that every output file carries as the attribute `run_run_id`
@@ -104,6 +106,8 @@ function Simulation(grid::Grid{T}, model; forcing = NoForcing(), scheme::RungeKu
                     outdir::AbstractString, max_walltime::Real = Inf, n_check::Integer = 10, C_stop::Real = 1,
                     profile::Bool = false, overwrite::Bool = false) where {T}
     Δt > 0 || throw(ArgumentError("Δt must be positive, got $Δt"))
+    h = T(Δt)
+    forcing isa FixedAmplitudeForcing && check_reset_step(h)
     n_check >= 1 || throw(ArgumentError("n_check must be at least 1, got $n_check"))
     C_stop > 0 || throw(ArgumentError("C_stop must be positive, got $C_stop"))
     max_walltime >= 0 || throw(ArgumentError("max_walltime must be nonnegative, got $max_walltime"))
@@ -120,13 +124,13 @@ function Simulation(grid::Grid{T}, model; forcing = NoForcing(), scheme::RungeKu
     statistics = haskey(outputs, :STATISTICS) && outputs.STATISTICS.device === :stepper
     ws = Workspace(grid, state; scheme, integrating_factor, timer = profile ? timer : nothing,
                    statistics = Val(statistics))
-    check_growth_factor(ws.stepper, problem.rates, T(Δt))
+    check_growth_factor(ws.stepper, problem.rates, h)
     forcing isa NoForcing || !(scheme isa Union{Euler,RK2}) ||
         @warn "$(nameof(typeof(scheme))) is unstable on undamped oscillating modes; use SSPRK3 or RK4 for a forced run"
     classes = filter(class -> haskey(outputs, class), (:GLOBAL, :SPECTRAL))
     diagnostics = NamedTuple{classes}(map(class -> selected_diagnostics(outputs[class], class, problem.model), classes))
     driver = statistics_driver(outputs, grid, problem.forcing, ws)
-    return Simulation(grid, problem, state, ws, T(Δt), outputs, diagnostics, String(outdir), Float64(max_walltime),
+    return Simulation(grid, problem, state, ws, h, outputs, diagnostics, String(outdir), Float64(max_walltime),
                       Int(n_check), T(C_stop), profile, overwrite, timer, driver, T(NaN), true, 0, -1, 0, nothing,
                       new_run_id())
 end
@@ -139,7 +143,7 @@ new run, with a new run identity `run_id`. `fields` holds `ux` and `uy` and, com
 optionally `rho`; without `rho` the density is uniform, ``\\rho = 1``. The initial-condition functions return
 such fields, for example [`random_velocity`](@ref); `merge` combines a velocity with a density. The function
 throws an `ArgumentError` for a missing velocity component, a field that the model does not evolve, or a
-field of another size.
+field of another size. It also starts a fresh redraw clock for [`FixedAmplitudeForcing`](@ref).
 """
 function set_initial_condition!(sim::Simulation, fields::NamedTuple)
     names = keys(sim.state.fields)
@@ -155,6 +159,7 @@ function set_initial_condition!(sim::Simulation, fields::NamedTuple)
     end
     sim.state.t = 0
     sim.state.n = 0
+    sim.problem.forcing isa FixedAmplitudeForcing && reset_forcing!(sim.problem.forcing)
     sim.new_run = true
     sim.next_snapshot = 0
     sim.snapshot_step = -1
@@ -164,13 +169,19 @@ function set_initial_condition!(sim::Simulation, fields::NamedTuple)
 end
 
 """
-    restart!(sim::Simulation, path; upscale = false) -> sim
+    restart!(sim::Simulation, path; upscale = false, restore_forcing = true) -> sim
 
 Restore the state of `sim` and the state of its forcing from the snapshot `path` ([`read_snapshot!`](@ref));
 [`run!`](@ref) then continues that run in `sim.outdir`. `sim` must be set up as the run that wrote the
 snapshot (same grid size, model fields, forcing type and seed); `Δt` and the other driver settings may
 differ. The snapshot numbering continues after the index of `path`. The function throws an
 `ArgumentError` for a snapshot of another run.
+
+**Forcing change.** Set `restore_forcing = false` to restore the flow, step and time into the same model
+and start the forcing configured on `sim` afresh. This accepts different forcing types, supports,
+parameters and seeds. The run gets a new identity, and each new snapshot describes its active forcing.
+Earlier GLOBAL and SPECTRAL records can carry over under the usual continuation rules. A STATISTICS
+file from the old run must be moved elsewhere or the new run must use a different output directory.
 
 **Upscaling** (`upscale = true`, ADR-0031). The snapshot may come from another grid size of the same box: the
 fields are padded with zero modes or truncated to the grid of `sim`, and another forcing seed, type or
@@ -181,35 +192,48 @@ snapshot), `upscaled_from_Nx` and `upscaled_from_Ny`; a later restart from a sna
 keeps them. The function throws an `ArgumentError` when `sim.outdir` holds a NetCDF file of another grid
 size.
 
-**Run identity.** A plain restart reads `run_id` from the snapshot ([`read_run_id`](@ref)) and keeps it. An
-upscaling restart creates a new one. A snapshot without `run_id` (a run before the run identity existed)
-makes the restart create a new one, with a warning.
+**Run identity.** A plain restart with `restore_forcing = true` reads `run_id` from the snapshot
+([`read_run_id`](@ref)) and keeps it. An upscaling restart creates a new one. A snapshot without `run_id`
+(a run before the run identity existed) makes a plain restart create a new one, with a warning.
 """
-function restart!(sim::Simulation, path; upscale::Bool = false)
+function restart!(sim::Simulation, path; upscale::Bool = false, restore_forcing::Bool = true)
     upscale && check_outdir_grid(sim)
-    read_snapshot!(sim.state, sim.problem, sim.workspace, path; upscale)
     NCDataset(path) do ds
-        sim.next_snapshot = Int(ds.attrib["snapshot_index"]) + 1
-        # The snapshot of this state in outdir, which a stop of the next segment does not write again.
+        index = snapshot_integer(snapshot_attribute(ds, "snapshot_index", path), "snapshot index", path)
+        index < typemax(Int) || throw(ArgumentError("the snapshot $path has no representable next snapshot index"))
+        provenance = snapshot_provenance(ds, path, upscale)
+        fresh_id = upscale || !restore_forcing
+        saved_id = fresh_id ? nothing : get(ds.attrib, "run_run_id", nothing)
+        saved_id === nothing || saved_id isa AbstractString ||
+            throw(ArgumentError("the snapshot $path has an invalid run identity $saved_id"))
+        run_id = saved_id === nothing ? new_run_id() : String(saved_id)
         in_outdir = samefile(dirname(abspath(path)), fields_dir(sim))
-        sim.snapshot_step = !upscale && in_outdir ? Int(ds["n"][]) : -1
-        if upscale
-            sim.run_id = new_run_id()
-        elseif haskey(ds.attrib, "run_run_id")
-            sim.run_id = String(ds.attrib["run_run_id"])
-        else
-            sim.run_id = new_run_id()
+        load_snapshot!(sim.state, sim.problem, sim.workspace, ds, path; upscale, restore_forcing)
+        sim.next_snapshot = index + 1
+        # The snapshot of this state in outdir, which a stop of the next segment does not write again.
+        sim.snapshot_step = !fresh_id && in_outdir ? sim.state.n : -1
+        sim.run_id = run_id
+        if !fresh_id && saved_id === nothing
             @warn "the snapshot $path has no run_id; the continued run gets the new run_id $(sim.run_id)"
         end
-        sim.upscaled_from = upscale ?
-            (upscaled_from = abspath(path), upscaled_from_Nx = Int(ds.attrib["grid_Nx"]),
-             upscaled_from_Ny = Int(ds.attrib["grid_Ny"])) :
-            haskey(ds.attrib, "run_upscaled_from") ?
-            (upscaled_from = String(ds.attrib["run_upscaled_from"]), upscaled_from_Nx = Int(ds.attrib["run_upscaled_from_Nx"]),
-             upscaled_from_Ny = Int(ds.attrib["run_upscaled_from_Ny"])) : nothing
+        sim.upscaled_from = provenance
     end
     sim.new_run = false
     return sim
+end
+
+function snapshot_provenance(ds, path, upscale)
+    if upscale
+        Nx = snapshot_integer(snapshot_attribute(ds, "grid_Nx", path), "grid_Nx", path)
+        Ny = snapshot_integer(snapshot_attribute(ds, "grid_Ny", path), "grid_Ny", path)
+        return (upscaled_from = abspath(path), upscaled_from_Nx = Nx, upscaled_from_Ny = Ny)
+    end
+    haskey(ds.attrib, "run_upscaled_from") || return nothing
+    source = ds.attrib["run_upscaled_from"]
+    source isa AbstractString || throw(ArgumentError("the snapshot $path has invalid upscaling provenance"))
+    Nx = snapshot_integer(snapshot_attribute(ds, "run_upscaled_from_Nx", path), "run_upscaled_from_Nx", path)
+    Ny = snapshot_integer(snapshot_attribute(ds, "run_upscaled_from_Ny", path), "run_upscaled_from_Ny", path)
+    return (upscaled_from = String(source), upscaled_from_Nx = Nx, upscaled_from_Ny = Ny)
 end
 
 # Reject an upscaling restart into an outdir that holds NetCDF output of another grid size (ADR-0031).
@@ -416,6 +440,9 @@ function run!(sim::Simulation{T}; t_end::Real) where {T}
     (; state, problem, workspace) = sim
     t_end >= state.t || throw(ArgumentError("t_end = $t_end lies before the current time $(state.t)"))
     new_run = sim.new_run
+    run = run_parameters(sim)
+    driver = sim.statistics
+    new_run || isnothing(driver) || preflight_statistics(driver, sim.outdir, problem, state, sim.run_id, run)
     if new_run
         files = run_files(sim)
         isempty(files) || sim.overwrite ||
@@ -425,7 +452,6 @@ function run!(sim::Simulation{T}; t_end::Real) where {T}
     reset_timer!(sim.timer)
     write_header!(sim, t_end)
     mkpath(fields_dir(sim))
-    run = run_parameters(sim)
     write_parameters(joinpath(sim.outdir, "params.toml"), problem; run)
     empty!(workspace.diagnostics.injection)
     classes = keys(sim.diagnostics)
@@ -438,7 +464,6 @@ function run!(sim::Simulation{T}; t_end::Real) where {T}
     t₀, n₀, Δt = Float64(state.t), state.n, Float64(sim.Δt)
     s_end = max(0, ceil(Int, (t_end - t₀) / Δt - 1 / 2))
     stop = "t_end = $t_end reached"
-    driver = sim.statistics
     try
         isnothing(driver) ||
             write_log!(sim, open_statistics!(driver, sim.outdir, problem, state, sim.Δt, sim.run_id, run, new_run))

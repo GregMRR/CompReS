@@ -198,6 +198,17 @@ function tendency!(k, s, problem, ws, st, backend)
     return k
 end
 
+# Apply a velocity reset after the smooth substep, before the time and step advance.
+finish_forcing_step!(forcing, problem, state, ws, h, st, backend) = nothing
+
+function finish_forcing_step!(forcing::FixedAmplitudeForcing, problem, state, ws, h, st, backend)
+    @profiled st.timer backend "fixed-amplitude reset" begin
+        jumps = reset_velocity!(forcing, state, ws, h)
+        record_injection!(problem, state, ws, h, jumps)
+    end
+    return nothing
+end
+
 """
     step!(state, problem, workspace, Δt) -> state
 
@@ -213,6 +224,9 @@ The order of the calls in one step is:
 3. The stages: [`rhs!`](@ref)`(k, stage, problem, workspace)` gives the nonlinear term and the forcing,
    ``N(\\hat{\\mathbf{u}})``.
 
+For [`FixedAmplitudeForcing`](@ref), the stages advance without an additive forcing. After the final
+stage combination, the step resets the velocity and records the signed injection rates across the reset.
+
 Without the integrating factor, each stage adds the linear terms with [`linear_tendency!`](@ref), so
 ``F = L\\hat{\\mathbf{u}} + N`` and the step is the scheme of [`RungeKuttaScheme`](@ref). With the integrating
 factor (Lawson form), [`propagate!`](@ref) integrates the linear part exactly, ``E(\\tau) = e^{L\\tau}``:
@@ -224,12 +238,14 @@ factor (Lawson form), [`propagate!`](@ref) integrates the linear part exactly, `
 + \\Delta t \\sum_i b_i\\, E\\big((1 - c_i)\\Delta t\\big)\\, N(\\hat{\\mathbf{u}}^{(i)}) .
 ```
 
-Each scheme keeps its order with the integrating factor. In [`SSPRK3`](@ref), ``c_3 < c_2``, so the third
+Each scheme keeps its order for the smooth substep with the integrating factor. Fixed-amplitude forcing
+gives a first-order split between redraws. In [`SSPRK3`](@ref), ``c_3 < c_2``, so the third
 stage applies the growth factor ``E(-\\Delta t/2)`` to ``N(\\hat{\\mathbf{u}}^{(2)})``; it overflows when
 ``\\sigma\\Delta t/2`` exceeds `log(floatmax(T))` (88 for Float32) on a mode with rate ``\\sigma``.
 
 When `workspace.stepper.timer` is a `TimerOutput` (profile mode, ADR-0010), the function times the tasks
 `update_forcing!`, `record_injection!`, `rhs!`, `linear terms` and `stage combination` into it.
+It also times the reset and its injection calculation for fixed-amplitude forcing.
 
 `problem` provides the fields `forcing` and `rates` and a method of [`rhs!`](@ref); `rates` takes
 [`linear_tendency!`](@ref) and [`propagate!`](@ref) methods. `workspace` provides the field `stepper`, and
@@ -255,6 +271,7 @@ function step!(state::State{T}, problem, ws, Δt) where {T}
     end
     @profiled st.timer backend "stage combination" apply_ops!(state.fields, state.fields, st.final_ops, ks,
                                                               problem.rates, h)
+    finish_forcing_step!(problem.forcing, problem, state, ws, h, st, backend)
     state.t += h
     state.n += 1
     return state

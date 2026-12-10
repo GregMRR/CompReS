@@ -24,7 +24,7 @@ The rate at which a dissipation term removes a quadratic quantity, for example `
 _Avoid_: dissipation (alone, when the rate is meant)
 
 **Injection rate**:
-The rate at which the forcing adds a quadratic quantity, for example `inj_E_kin`, measured at the start of a step with the forcing of that step.
+The signed rate at which the forcing changes a quadratic quantity, for example `inj_E_kin`. For a discrete reset, it is the change across the reset divided by the time step.
 _Avoid_: input, production
 
 **Large-scale dissipation**:
@@ -41,7 +41,7 @@ _Avoid_: hydrostatic density, equilibrium density
 ## Forcing
 
 **Forcing**:
-An acceleration `f` (force per unit mass) added to the velocity equation.
+An acceleration added to the velocity equation or a prescribed reset of the velocity on a forcing support.
 _Avoid_: source, stirring
 
 **Kolmogorov forcing**:
@@ -51,7 +51,10 @@ _Avoid_: source, stirring
 Forcing in a wavenumber band where each mode follows an independent Ornstein–Uhlenbeck process with correlation time `τ_f`.
 
 **Random-phase forcing**:
-Forcing in a wavenumber band with fixed amplitudes and phases redrawn every `τ_r`, constant in between.
+An acceleration with fixed Fourier amplitudes and phases redrawn every `τ_r`, constant between redraws.
+
+**Fixed-amplitude forcing**:
+A reset that sets each forced Fourier velocity mode to a common amplitude after each time step. Its phases evolve with the flow and can be redrawn at a prescribed period.
 
 **Forcing support**:
 The set of wavevectors on which a forcing acts. Kolmogorov forcing has support `(0, ±k_f)`.

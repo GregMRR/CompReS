@@ -1,4 +1,4 @@
-# Forcing supports, the Kolmogorov, OU and random-phase forcings, and their per-step update (WP-9, ADR-0007).
+# Forcing supports and per-step forcing updates (ADR-0007, ADR-0036).
 
 """
     support(pred)
@@ -53,7 +53,8 @@ end
 # Throw an ArgumentError when the mode (i, j) cannot be forced on grid.
 function check_forced_mode(grid, i, j)
     (i, j) == (0, 0) && throw(ArgumentError("the forcing support holds the mode k = 0"))
-    retained(i, j, grid.Nx, grid.Ny) ||
+    (-grid.Nx ÷ 2 < i < grid.Nx ÷ 2 && -grid.Ny ÷ 2 < j < grid.Ny ÷ 2 &&
+     retained(i, j, grid.Nx, grid.Ny)) ||
         throw(ArgumentError("mode ($i, $j) of the forcing support lies outside the Galerkin truncation"))
     return nothing
 end
@@ -368,6 +369,7 @@ it once per step, before the first stage; ``\\hat{\\mathbf{f}}`` stays constant 
 - [`KolmogorovForcing`](@ref): writes the fixed field.
 - [`OUForcing`](@ref): applies the exact OU update with step `Δt`.
 - [`RandomPhaseForcing`](@ref): redraws the phases when the step starts a new period `τ_r`.
+- [`FixedAmplitudeForcing`](@ref): validates `Δt`. The velocity reset follows the Runge–Kutta stages.
 
 The random numbers of step `n` come from a `Random.Xoshiro` generator on the host, seeded from
 `(seed, n)`; the host copies them to the device. Every backend then gets the same sequence, and a
@@ -441,6 +443,9 @@ ADR-0009). [`set_forcing_state!`](@ref) restores it.
   a `Vector{Complex{T}}` with the `z_s` of the `m` stored modes followed by their `z_c`.
 - [`RandomPhaseForcing`](@ref): `(; z, t_reset)`, the current phase factors `e^{i\\varphi}` in the
   same layout, and the time of the last phase reset.
+- [`FixedAmplitudeForcing`](@ref): `(; amplitude, mode_i, mode_j, clock_words, started, t_reset)`.
+  The mode labels identify the representative wavevectors. The unsigned clock words encode the
+  elapsed time since the last nominal redraw deadline. The spectral velocity carries the current phase.
 """
 forcing_state(::Union{NoForcing,KolmogorovForcing}) = (;)
 forcing_state(f::OUForcing) = (; z = Array(f.z))
@@ -491,4 +496,379 @@ function convert_float(::Type{T}, f::RandomPhaseForcing) where {T<:AbstractFloat
     return RandomPhaseForcing(T(f.f_rms), T(f.τ_r), T(f.compressive_fraction), f.seed, convert_float(T, f.modes),
                               T.(f.solenoidal_amplitude), T.(f.compressive_amplitude), Complex{T}.(f.z),
                               zeros(Complex{T}, length(f.z)), T(f.t_reset))
+end
+
+# Encode nonnegative finite binary32 and binary64 inputs in units of 2^-1074.
+# Adding two binary64 inputs takes at most 2099 bits.
+const REDRAW_CLOCK_WORDS = 33
+
+function clock_significand(t::Float64)
+    bits = reinterpret(UInt64, t)
+    exponent = Int(bits >> 52)
+    fraction = bits & 0x000f_ffff_ffff_ffff
+    return exponent == 0 ? (fraction, 0) : (fraction | (UInt64(1) << 52), exponent - 1)
+end
+
+function clock_significand(t::Float32)
+    bits = reinterpret(UInt32, t)
+    exponent = Int(bits >> 23)
+    fraction = UInt64(bits & 0x007f_ffff)
+    return exponent == 0 ? (fraction, 925) : (fraction | (UInt64(1) << 23), exponent + 924)
+end
+
+function store_clock_ticks!(words, t)
+    significand, shift = clock_significand(t)
+    word, bit = divrem(shift, 64)
+    fill!(words, 0)
+    words[word + 1] = significand << bit
+    words[word + 2] = significand >> (64 - bit)
+    return words
+end
+
+function clock_at_least(a, b)
+    @inbounds for i in REDRAW_CLOCK_WORDS:-1:1
+        a[i] == b[i] || return a[i] > b[i]
+    end
+    return true
+end
+
+function add_clock_ticks!(a, b)
+    carry = UInt64(0)
+    @inbounds for i in 1:REDRAW_CLOCK_WORDS
+        sum = a[i] + b[i]
+        result = sum + carry
+        carry = UInt64(sum < a[i] || result < sum)
+        a[i] = result
+    end
+    return a
+end
+
+function subtract_clock_ticks!(a, b)
+    borrow = UInt64(0)
+    @inbounds for i in 1:REDRAW_CLOCK_WORDS
+        difference = a[i] - b[i]
+        result = difference - borrow
+        borrow = UInt64(a[i] < b[i] || difference < result)
+        a[i] = result
+    end
+    return a
+end
+
+mutable struct ExactRedrawClock{T<:Union{Float32,Float64}}
+    const phase::Vector{UInt64}
+    const period::Vector{UInt64}
+    const increment::Vector{UInt64}
+    step::T
+    covers_period::Bool
+    started::Bool
+end
+
+function ExactRedrawClock(τ::T) where {T<:Union{Float32,Float64}}
+    phase = zeros(UInt64, REDRAW_CLOCK_WORDS)
+    period = similar(phase)
+    store_clock_ticks!(period, isfinite(τ) ? τ : zero(T))
+    return ExactRedrawClock(phase, period, similar(phase), zero(T), false, false)
+end
+
+function advance_redraw_clock!(clock, τ, h)
+    isinf(τ) && return false
+    if !clock.started
+        clock.started = true
+        return true
+    end
+    if clock.step != h
+        # Dividing the finite binary significands gives a representable remainder.
+        store_clock_ticks!(clock.increment, rem(h, τ))
+        clock.step = h
+        clock.covers_period = h >= τ
+    end
+    add_clock_ticks!(clock.phase, clock.increment)
+    at_deadline = clock_at_least(clock.phase, clock.period)
+    at_deadline && subtract_clock_ticks!(clock.phase, clock.period)
+    return at_deadline || clock.covers_period
+end
+
+const RESET_SUM_CHUNK = 128
+
+"""
+    FixedAmplitudeForcing(grid, support; amplitude, τ_r, seed)
+
+Set the Fourier velocity magnitude of each wavevector in the prescribed `support` to `amplitude`
+after each complete [`step!`](@ref). This forcing acts on [`Incompressible`](@ref) only (ADR-0036).
+Use [`band`](@ref), [`modes`](@ref), or [`support`](@ref) to select the modes. The initial velocity
+must be real and solenoidal. The first reset is at the end of the first time step.
+
+For each representative wavevector, the reset in the normalization of the specification's
+Fourier conventions is
+
+```math
+\\hat{\\mathbf{u}}^+(\\mathbf{k}) =
+\\begin{cases}
+A e^{i\\phi} \\hat{\\mathbf{e}}_s, & \\text{on a redraw}, \\\\
+A\\hat{\\mathbf{u}}^-(\\mathbf{k}) / |\\hat{\\mathbf{u}}^-(\\mathbf{k})|,
+ & \\text{between redraws if } |\\hat{\\mathbf{u}}^-| > 0, \\\\
+A\\hat{\\mathbf{e}}_s, & \\text{between redraws if } |\\hat{\\mathbf{u}}^-| = 0,
+\\end{cases}
+\\qquad \\hat{\\mathbf{e}}_s = \\frac{(-k_y,k_x)}{|\\mathbf{k}|}.
+```
+
+Here `A = amplitude` has velocity units and `τ_r` has time units. The kinetic energy per conjugate
+pair just after a reset is `A²`. The reset writes the conjugate velocity on the opposite mode.
+It adds no term to the Runge–Kutta stages. The GLOBAL rates `inj_E_kin` and `inj_Z` are the signed
+changes in kinetic energy and enstrophy across the reset divided by the time step.
+
+With finite `τ_r` the first reset draws independent uniform phases in `[0, 2π)` from the seed and the
+step number before incrementing it. Later redraws occur at the first completed step on or after
+each deadline measured from the first reset. A step at least as large as `τ_r` always redraws.
+With `τ_r = Inf` the phases always evolve with the flow. Timing uses the exact binary values
+of the grid type. For example, with Float64 `Δt = 0.1` and `τ_r = 3Δt`, the rounded period exceeds
+three additions of the stored step, so the first deadline after startup is four steps away.
+
+The constructor throws an `ArgumentError` for a nonpositive or nonfinite amplitude, a nonpositive
+period or a finite period that becomes infinite in the grid type, a seed outside the range of `Int`,
+or an empty or invalid support. The support excludes the mean, the Nyquist modes, and modes
+outside the Galerkin truncation. Use a Float32 or Float64 grid and a positive finite time step
+in that grid type.
+"""
+mutable struct FixedAmplitudeForcing{T<:Union{Float32,Float64},I<:AbstractVector{Int32},R<:AbstractVector{T},
+                                     C<:AbstractVector{Complex{T}},P<:AbstractVector{NTuple{2,T}}}
+    const amplitude::T
+    const τ_r::T
+    const seed::Int
+    const mode_i::Vector{Int64}
+    const mode_j::Vector{Int64}
+    const index::I
+    const partner::I
+    const kx::R
+    const ky::R
+    const phase::C
+    const phase_host::Vector{Complex{T}}
+    const jumps::P
+    const partials::P
+    const result::P
+    const result_host::Vector{NTuple{2,T}}
+    const clock::ExactRedrawClock{T}
+    t_reset::T
+end
+
+function fixed_amplitude_forcing(A::T, τ::T, seed::Int, mode_i, mode_j, index, partner, kx, ky) where {T}
+    backend = get_backend(index)
+    count = length(index)
+    phase = KernelAbstractions.zeros(backend, Complex{T}, count)
+    jumps = KernelAbstractions.allocate(backend, NTuple{2,T}, count)
+    partials = KernelAbstractions.allocate(backend, NTuple{2,T}, cld(count, RESET_SUM_CHUNK))
+    result = length(partials) == 1 ? partials : KernelAbstractions.allocate(backend, NTuple{2,T}, 1)
+    return FixedAmplitudeForcing(A, τ, seed, mode_i, mode_j, index, partner, kx, ky, phase,
+                                 zeros(Complex{T}, count), jumps, partials, result,
+                                 Vector{NTuple{2,T}}(undef, 1), ExactRedrawClock(τ), T(-Inf))
+end
+
+function fixed_amplitude_parameters(::Type{T}, amplitude, period) where {T}
+    T in (Float32, Float64) || throw(ArgumentError("fixed-amplitude forcing needs a Float32 or Float64 grid"))
+    A, τ = T(amplitude), T(period)
+    isfinite(A) && A > zero(T) ||
+        throw(ArgumentError("amplitude must be finite and positive in $T, got $amplitude"))
+    τ > zero(T) && (isfinite(τ) || isinf(period)) ||
+        throw(ArgumentError("τ_r must be positive in $T, with Inf allowed, got $period"))
+    return A, τ
+end
+
+function FixedAmplitudeForcing(grid::Grid{T}, support; amplitude::Real, τ_r::Real, seed::Integer) where {T}
+    A, τ = fixed_amplitude_parameters(T, amplitude, τ_r)
+    typemin(Int) <= seed <= typemax(Int) || throw(ArgumentError("seed must fit in Int, got $seed"))
+    positions = support_positions(grid, support)
+    isempty(positions) && throw(ArgumentError("the forcing support holds no mode of the grid"))
+    nkx = grid.Nx ÷ 2 + 1
+    labels = Tuple{Int,Int}[]
+    for position in positions
+        row, i = divrem(position - 1, nkx)
+        j = signed_index(row + 1, grid.Ny)
+        (i > 0 || j > 0) && push!(labels, (i, j))
+    end
+    sort!(labels)
+    mode_i = Int64[first(label) for label in labels]
+    mode_j = Int64[last(label) for label in labels]
+    row(j) = j < 0 ? grid.Ny + j : j
+    index = Int32[i + 1 + row(j) * nkx for (i, j) in labels]
+    partner = Int32[i == 0 ? 1 + row(-j) * nkx : 0 for (i, j) in labels]
+    kx, ky = Array(grid.kx)[index], Array(grid.ky)[index]
+    backend = grid.backend
+    return fixed_amplitude_forcing(A, τ, Int(seed), mode_i, mode_j, to_device(backend, index),
+                                   to_device(backend, partner), to_device(backend, kx), to_device(backend, ky))
+end
+
+mode_count(f::FixedAmplitudeForcing) = 2 * length(f.index)
+check_forcing(::Compressible, ::FixedAmplitudeForcing) =
+    throw(ArgumentError("FixedAmplitudeForcing requires the incompressible model"))
+
+function check_reset_step(h)
+    isfinite(h) && h > zero(h) ||
+        throw(ArgumentError("fixed-amplitude forcing needs a positive, finite time step in the grid type, got $h"))
+    return nothing
+end
+
+function update_forcing!(::FixedAmplitudeForcing{T}, state, ws, Δt) where {T}
+    check_reset_step(T(Δt))
+    return ws
+end
+
+add_forcing!(dû, ::FixedAmplitudeForcing, state, ws) = dû
+
+@inline function transverse_velocity(A, phase, kx, ky)
+    magnitude = hypot(kx, ky)
+    return (-(ky / magnitude) * phase * A, (kx / magnitude) * phase * A)
+end
+
+@inline function rescaled_velocity(A, ux, uy, kx, ky)
+    scale = max(abs(real(ux)), abs(imag(ux)), abs(real(uy)), abs(imag(uy)))
+    iszero(scale) && return transverse_velocity(A, one(ux), kx, ky)
+    # Divide each component by scale, including when its reciprocal overflows.
+    x = complex(real(ux) / scale, imag(ux) / scale)
+    y = complex(real(uy) / scale, imag(uy) / scale)
+    magnitude = sqrt(abs2(x) + abs2(y))
+    return ((x / magnitude) * A, (y / magnitude) * A)
+end
+
+@inline function reset_jump(old_x, old_y, new_x, new_y, kx, ky)
+    energy = (abs2(new_x) + abs2(new_y)) - (abs2(old_x) + abs2(old_y))
+    enstrophy = abs2(kx * new_y - ky * new_x) - abs2(kx * old_y - ky * old_x)
+    return energy, enstrophy
+end
+
+@kernel function reset_velocity_kernel!(ux, uy, jumps, index, partner, kx, ky, phase, draw, A)
+    p = @index(Global)
+    @inbounds begin
+        i, j = index[p], partner[p]
+        k_x, k_y = kx[p], ky[p]
+        old_x, old_y = ux[i], uy[i]
+        new_x, new_y = draw ? transverse_velocity(A, phase[p], k_x, k_y) :
+                             rescaled_velocity(A, old_x, old_y, k_x, k_y)
+        E, Z = reset_jump(old_x, old_y, new_x, new_y, k_x, k_y)
+        ux[i], uy[i] = new_x, new_y
+        # The omitted opposite wavevector cancels the 1/2 for kx > 0.
+        # The kx = 0 column stores both wavevectors.
+        if j != 0
+            pair_x, pair_y = conj(new_x), conj(new_y)
+            pair_E, pair_Z = reset_jump(ux[j], uy[j], pair_x, pair_y, -k_x, -k_y)
+            ux[j], uy[j] = pair_x, pair_y
+            E, Z = E / 2 + pair_E / 2, Z / 2 + pair_Z / 2
+        end
+        jumps[p] = (E, Z)
+    end
+end
+
+@inline function sum_reset_jumps(jumps::AbstractVector{NTuple{2,T}}, first, last) where {T}
+    E, Z = zero(T), zero(T)
+    @inbounds for i in first:last
+        jump_E, jump_Z = jumps[i]
+        E += jump_E
+        Z += jump_Z
+    end
+    return E, Z
+end
+
+@kernel function reset_sum_chunks_kernel!(partials, jumps)
+    p = @index(Global)
+    first = (p - 1) * RESET_SUM_CHUNK + 1
+    last = min(p * RESET_SUM_CHUNK, length(jumps))
+    @inbounds partials[p] = sum_reset_jumps(jumps, first, last)
+end
+
+@kernel function reset_sum_total_kernel!(result, partials)
+    p = @index(Global)
+    @inbounds result[p] = sum_reset_jumps(partials, 1, length(partials))
+end
+
+function reset_velocity!(f::FixedAmplitudeForcing{T}, state, ws, h) where {T}
+    draw = advance_redraw_clock!(f.clock, f.τ_r, h)
+    if draw
+        rng = step_rng(f.seed, state.n)
+        for i in eachindex(f.phase_host)
+            f.phase_host[i] = cis(T(2) * T(π) * rand(rng, T))
+        end
+        copyto!(f.phase, f.phase_host)
+        f.t_reset = state.t + h
+    end
+    backend = ws.transforms.grid.backend
+    reset_velocity_kernel!(backend)(state.fields.ux, state.fields.uy, f.jumps, f.index, f.partner,
+                                    f.kx, f.ky, f.phase, draw, f.amplitude; ndrange = length(f.index))
+    reset_sum_chunks_kernel!(backend)(f.partials, f.jumps; ndrange = length(f.partials))
+    if length(f.partials) > 1
+        reset_sum_total_kernel!(backend)(f.result, f.partials; ndrange = 1)
+    end
+    copyto!(f.result_host, f.result)
+    return f.result_host[1]
+end
+
+forcing_state(f::FixedAmplitudeForcing) =
+    (; f.amplitude, mode_i = copy(f.mode_i), mode_j = copy(f.mode_j), clock_words = copy(f.clock.phase),
+     started = f.clock.started, t_reset = f.t_reset)
+
+function validate_forcing_state(f::FixedAmplitudeForcing{T}, s; check_amplitude::Bool = true) where {T}
+    s.mode_i == f.mode_i && s.mode_j == f.mode_j ||
+        throw(ArgumentError("the snapshot and forcing have different wavevectors"))
+    isfinite(s.amplitude) && s.amplitude > 0 ||
+        throw(ArgumentError("the snapshot forcing amplitude must be finite and positive"))
+    (!check_amplitude || s.amplitude == f.amplitude) ||
+        throw(ArgumentError("the snapshot has amplitude $(s.amplitude), the forcing $(f.amplitude)"))
+    s.clock_words isa AbstractVector{UInt64} && length(s.clock_words) == REDRAW_CLOCK_WORDS ||
+        throw(ArgumentError("invalid forcing clock words"))
+    s.started isa Bool || throw(ArgumentError("invalid forcing clock started flag"))
+    if s.started
+        isfinite(f.τ_r) && isfinite(T(s.t_reset)) && !clock_at_least(s.clock_words, f.clock.period) ||
+            throw(ArgumentError("invalid saved forcing clock"))
+    else
+        s.t_reset == T(-Inf) && all(iszero, s.clock_words) ||
+            throw(ArgumentError("invalid saved forcing clock before its first draw"))
+    end
+    return nothing
+end
+
+function set_forcing_state!(f::FixedAmplitudeForcing{T}, s::NamedTuple) where {T}
+    validate_forcing_state(f, s)
+    copyto!(f.clock.phase, s.clock_words)
+    f.clock.started = s.started
+    f.t_reset = T(s.t_reset)
+    return f
+end
+
+function convert_float(::Type{T}, f::FixedAmplitudeForcing) where {T<:AbstractFloat}
+    A, τ = fixed_amplitude_parameters(T, f.amplitude, f.τ_r)
+    converted = fixed_amplitude_forcing(A, τ, f.seed, copy(f.mode_i), copy(f.mode_j), f.index, f.partner,
+                                        T.(f.kx), T.(f.ky))
+    if τ == f.τ_r
+        copyto!(converted.clock.phase, f.clock.phase)
+        converted.clock.started = f.clock.started
+        converted.t_reset = T(f.t_reset)
+    end
+    return converted
+end
+
+"""
+    reset_forcing!(forcing) -> forcing
+
+Restore a forcing to its constructor state before a restart that selects fresh forcing
+(ADR-0036). This hook does no work for a stateless forcing. A custom forcing with mutable
+state can supply a method that resets that state when a simulation is reused.
+"""
+reset_forcing!(forcing) = forcing
+
+function reset_forcing!(f::OUForcing)
+    fill!(f.z, zero(eltype(f.z)))
+    return f
+end
+
+function reset_forcing!(f::RandomPhaseForcing{T}) where {T}
+    fill!(f.z, zero(Complex{T}))
+    fill!(f.z_host, zero(Complex{T}))
+    f.t_reset = T(-Inf)
+    return f
+end
+
+function reset_forcing!(f::FixedAmplitudeForcing{T}) where {T}
+    fill!(f.clock.phase, 0)
+    f.clock.step = zero(T)
+    f.clock.started = false
+    f.t_reset = T(-Inf)
+    return f
 end

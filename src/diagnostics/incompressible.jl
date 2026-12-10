@@ -217,6 +217,19 @@ function record_injection!(problem::IncompressibleProblem, state::State{T}, ws, 
     return ws
 end
 
+const FixedAmplitudeProblem = Problem{<:Grid,<:Incompressible,<:FixedAmplitudeForcing}
+
+# The post-step reset supplies the jumps for this forcing.
+record_injection!(::FixedAmplitudeProblem, ::State, ws, Δt) = ws
+
+function record_injection!(::FixedAmplitudeProblem, ::State{T}, ws, Δt, jumps::Tuple{T,T}) where {T}
+    energy_jump, enstrophy_jump = jumps
+    rates = ws.diagnostics.injection
+    rates[:inj_E_kin] = energy_jump / T(Δt)
+    rates[:inj_Z] = enstrophy_jump / T(Δt)
+    return ws
+end
+
 const INCOMPRESSIBLE_DEFAULTS =
     (GLOBAL = (:E_kin, :Z, :P, :inj_E_kin, :inj_Z, :dissS_E_kin, :dissS_Z, :dissL_E_kin, :dissL_Z),
      SPECTRAL = (:E_kin_inc_k, :Z_k, :Pi_kin, :Pi_Z))

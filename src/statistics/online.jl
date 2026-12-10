@@ -72,10 +72,16 @@ mutable struct StatisticsDriver{SW<:StatisticsWorkspace,A<:StatisticsAccumulator
     warned::Bool
 end
 
-# Mean |k| over the stored forced modes; NaN for a forcing without forced modes.
-mean_forced_wavenumber(grid, forcing::ModeForcing) =
-    (k = sqrt.(Array(grid.k2)[Array(forcing.modes.index)]); isempty(k) ? NaN : Float64(sum(k) / length(k)))
+# Mean |k| over the stored modes for additive forcing and over the representatives for fixed-amplitude
+# forcing. A forcing without modes returns NaN.
+mean_forced_wavenumber(grid, forcing::ModeForcing) = mean_forced_wavenumber(grid, forcing.modes.index)
+mean_forced_wavenumber(grid, forcing::FixedAmplitudeForcing) = mean_forced_wavenumber(grid, forcing.index)
 mean_forced_wavenumber(grid, forcing) = NaN
+
+function mean_forced_wavenumber(grid, indices::AbstractVector{<:Integer})
+    k = sqrt.(Array(grid.k2)[Array(indices)])
+    return isempty(k) ? NaN : Float64(sum(k) / length(k))
+end
 
 # The driver of the setting s for a run on grid. :stepper reuses the scratch `ws.statistics` and the buffer
 # `ws.physical.ux`; :cpu_async builds a CPU grid with its own transforms and buffers.
@@ -114,14 +120,29 @@ function record_bytes(acc::StatisticsAccumulator, mode::Symbol)
     return bytes
 end
 
+statistics_segment_keywords(s, outdir, problem, run_id, run) =
+    (mode = s.mode, parameters = parameters(problem; run), run_id,
+     settings = (period = s.period, t_start = s.t_start), live = statistics_live_path(outdir))
+
+# Reject an incompatible existing statistics file before other output files are opened for writing.
+function preflight_statistics(d::StatisticsDriver, outdir, problem, state, run_id, run)
+    path = statistics_path(outdir)
+    isfile(path) || return nothing
+    keywords = statistics_segment_keywords(d.setting, outdir, problem, run_id, run)
+    attrs = statistics_attributes(keywords.parameters, keywords.run_id, keywords.mode, keywords.settings, -1, d.accumulator)
+    NCDataset(path) do ds
+        check_statistics_restart(ds, path, d.accumulator, attrs, keywords.mode, state.n)
+    end
+    return nothing
+end
+
 # Open the statistics file of a segment: a new file for a new run or a continued run without one, else
 # continue the file from step n₀ = state.n (ADR-0035). Return a line for the runtime log.
 function open_statistics!(d::StatisticsDriver, outdir, problem, state, Δt, run_id, run, new_run::Bool)
     s = d.setting
     acc = d.accumulator
     path = statistics_path(outdir)
-    keywords = (mode = s.mode, parameters = parameters(problem; run), run_id,
-                settings = (period = s.period, t_start = s.t_start), live = statistics_live_path(outdir))
+    keywords = statistics_segment_keywords(s, outdir, problem, run_id, run)
     d.file, d.task, d.warned = nothing, nothing, false
     if new_run || !isfile(path)
         reset_running!(acc)

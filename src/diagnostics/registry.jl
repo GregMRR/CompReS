@@ -70,12 +70,14 @@ function default_diagnostics end
 
 """
     record_injection!(problem, state, workspace, Δt) -> workspace
+    record_injection!(problem, state, workspace, Δt, jumps) -> workspace
 
 Store the injection rates of the step `Δt` that starts at `state` in `workspace.diagnostics.injection`,
-under the names of their GLOBAL diagnostics. The time stepping calls it once per step, right after
+under the names of their GLOBAL diagnostics. For additive forcing, the step calls it after
 [`update_forcing!`](@ref), so `state` holds ``\\hat{\\mathbf{u}}_n`` and `workspace.forcing` holds
-``\\hat{\\mathbf{f}}_n`` (ADR-0016, ADR-0017). A diagnostic sees the state after the step, so the
-`inj_*` diagnostics read the stored values; a rate not yet stored reads as `NaN`.
+``\\hat{\\mathbf{f}}_n`` (ADR-0016, ADR-0017). For [`FixedAmplitudeForcing`](@ref), the post-step reset
+supplies `jumps = (energy_jump, enstrophy_jump)` (ADR-0036). The `inj_*` diagnostics read the stored
+values after the step. A rate with no stored value reads as `NaN`.
 
 This method, for any problem without its own method, stores nothing.
 """

@@ -67,4 +67,5 @@ A positive ``\Pi_a`` means transfer to ``|\mathbf q| > K``.
 ## Time stepping
 
 `step!` advances the state with an explicit Runge-Kutta scheme.
-With `integrating_factor = true`, the propagator ``e^{L\tau}`` integrates the linear terms exactly and the scheme integrates the nonlinear term and the forcing (ADR-0005, ADR-0023).
+With `integrating_factor = true`, the propagator ``e^{L\tau}`` integrates the linear terms exactly and the scheme integrates the nonlinear term and any additive forcing (ADR-0005, ADR-0023).
+[`FixedAmplitudeForcing`](@ref) applies a velocity reset after the smooth step. This gives a first-order split between phase redraws (ADR-0036).

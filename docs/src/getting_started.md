@@ -96,7 +96,13 @@ Write the parameters as plain Julia numbers.
 - `τ_f`: the correlation time of the forcing.
 - `seed`: the seed of the forcing noise. A restart reproduces the forcing sequence.
 
-Other forcings are `KolmogorovForcing` and `RandomPhaseForcing`; `NoForcing()` is the default.
+Other additive forcings are `KolmogorovForcing` and `RandomPhaseForcing`. The default is `NoForcing()`.
+
+For incompressible flow, [`FixedAmplitudeForcing`](@ref) resets the Fourier velocity magnitude of
+each forced wavevector after every step. For example, use
+`FixedAmplitudeForcing(grid, band(1, 2); amplitude = 0.1, τ_r = 1.0, seed = 1)`.
+The amplitude is a velocity. The period `τ_r` sets the time between phase redraws.
+Use `τ_r = Inf` to let the phases evolve throughout the run.
 
 ### Simulation
 
@@ -115,5 +121,6 @@ Every `n_check = 10` steps the driver checks that the state is finite, that the 
 - `random_velocity(grid; spectrum, E_kin, seed)`: a random solenoidal velocity field with the given spectrum and kinetic energy. Other initial conditions are `kolmogorov`, `crossed_kolmogorov` and `uniform_density`. The initial density is uniform, `ρ = 1`, unless the initial condition sets `rho`.
 - `run!(sim; t_end)` integrates to the step nearest to `t_end`.
 - `restart!(sim, path)` loads the state, the time and the forcing state from a snapshot. The next `run!` continues the run in the same directory. With `upscale = true` the snapshot may come from another grid size of the same box.
+- `restart!(sim, path; restore_forcing = false)` carries over the flow, time and step and starts the forcing configured on `sim`.
 
 The run directory holds the files described in [Output format](output.md), and the runtime log `run.log`.

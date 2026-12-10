@@ -22,6 +22,11 @@ Items with a specification, ready to implement. Format:
 
 Items without a specification. Each names the cost or defect, the proposed change, and its source. An item moves to **Next** when the user specifies it.
 
+### Fixed-amplitude targets from velocity fields or snapshots
+- Cost: fixed-amplitude forcing gives every forced wavevector the same velocity amplitude.
+- Change: derive per-wavevector targets from the Fourier velocity magnitudes of a supplied velocity field or snapshot.
+- Source: fixed-amplitude forcing design, 2026-12-10.
+
 ### Compressible statistics observables
 - Defect: the statistics module (`design/plans/statistics.md`) uses the plain velocity `u` in both models; compressible intermittency studies also use density-weighted increments, such as those of `ρ^{1/3} u`.
 - Change: add nonlinear observables through `observable_field!`.
@@ -32,8 +37,8 @@ Items without a specification. Each names the cost or defect, the proposed chang
 - Change: add more directions, for example lattice vectors `(1, 1)` and `(1, −1)` with `l` multiples of `√2 Δx`.
 - Source: grilling of the statistics module, 2026-12-08.
 
-### Store the forced wavevectors in the snapshot
-- Defect: an upscaling restart cannot detect a forcing support with the same type and mode count but other wavevectors; the saved forcing state then loads onto other modes without a warning (ADR-0031).
+### Store additive forcing wavevectors in the snapshot
+- Defect: an upscaling restart cannot detect an additive forcing support with the same type and mode count but other wavevectors. The saved forcing state then loads onto other modes without a warning (ADR-0031).
 - Change: write the wavevectors of the stored forced modes to the snapshot; compare them on an upscaling restart. This changes the snapshot layout of ADR-0024.
 - Source: design of the upscaling restart, 2026-11-25.
 
@@ -137,3 +142,4 @@ Format: `N. Title — commit or date — ADRs — plan file (if any)`. Items 0 t
 18. Upscaling restart — 2026-11-25 — ADR-0031 — `design/plans/upscaling.md`
 19. Scaling benchmark and its docs figures — 2026-11-26 — ADR-0032
 20. Increment and circulation statistics — 2026-12-08 — ADR-0033, 0034, 0035 — `design/plans/statistics.md` (user check `statistics_live` pending in `test/acceptance/RESULTS.md`)
+21. Fixed-amplitude forcing — 2026-12-10 — ADR-0036 — `design/plans/fixed-amplitude-forcing.md`

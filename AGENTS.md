@@ -1,4 +1,4 @@
-<!-- verified: 013551e 2026-11-20 -->
+<!-- verified: 8c8b9f2 2026-12-10 -->
 # CompReS
 Julia pseudospectral solver for forced-dissipated 2D turbulence, compressible (low Mach) and incompressible, to study intermittency against Mach number. One source runs on CPU threads, NVIDIA and AMD GPUs.
 
@@ -41,7 +41,7 @@ Data flow of a run: `Simulation` (`src/simulation.jl`) builds a `Problem` (grid,
 
 ## Where to change X
 - Add an equation of state: a struct in `src/eos.jl` with methods `pressure`, `enthalpy`, `internal_energy`, `sound_speed²`, `density_from_enthalpy`, `convert_float`.
-- Add a forcing: a type in `src/forcing.jl` with `update_forcing!`, `forcing_state`, `set_forcing_state!`, `convert_float`; `ModeForcing` subtypes reuse `add_forcing!`; `check_forcing` rejects a model it cannot drive.
+- Add a forcing in `src/forcing.jl`. Additive `ModeForcing` subtypes reuse `add_forcing!`. Velocity resets use the post-step hook in `src/timestepping.jl` (ADR-0036). Add state, conversion and model compatibility methods.
 - Add a diagnostic: a method per model in `src/diagnostics/incompressible.jl` or `compressible.jl`, then `register_diagnostic!`; add the name to `INCOMPRESSIBLE_DEFAULTS` or `COMPRESSIBLE_DEFAULTS` to write it by default.
 - Add a statistics observable: a `StatObservable` subtype in `src/statistics/observables.jl` with `directions` and `multipliers` (linear in `û`) or an `observable_field!` method (nonlinear), then `register_observable!`.
 - Add a work array: one more field of `Workspace`, built in its constructor (`src/state.jl`).
