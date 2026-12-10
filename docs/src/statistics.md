@@ -144,8 +144,8 @@ A continued run can then restart at `last_step`.
 
 ### Restart rules
 
-`restart!` keeps the `run_id` of the snapshot, so a continued run adds to the same `statistics.nc` (ADR-0034, ADR-0035).
-An upscaling restart creates a new `run_id` and so starts a new statistics file.
+`restart!` keeps the snapshot's `run_id` with the default options, so a continued run can add to the same `statistics.nc` (ADR-0034, ADR-0035).
+Both `upscale = true` and `restore_forcing = false` create a new `run_id`. Use a fresh statistics file for the new run.
 A different `run_id`, separation list, `p` lists, edges, mode, `period` or `t_start`, or a different `model`, `grid` or `forcing` table, throws an `ArgumentError`.
 Driver settings such as `Δt` may change.
 

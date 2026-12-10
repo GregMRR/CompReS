@@ -5,6 +5,7 @@ It studies intermittency as a function of the Mach number.
 One source runs on CPU threads, NVIDIA GPUs and AMD GPUs.
 
 Documentation: <https://gregmrr.github.io/CompReS/dev/> (getting started, equations, output format, API, design decisions).
+See the [documentation index](docs/README.md) for the source pages.
 
 ## Quick start
 

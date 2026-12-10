@@ -10,14 +10,17 @@ Output is NetCDF, written with NCDatasets.jl (ADR-0009, ADR-0024, ADR-0027).
 | `global.nc` | GLOBAL class: one value per diagnostic and sample time |
 | `spectral.nc` | SPECTRAL class: one value per shell, diagnostic and sample time |
 | `fields/snap_NNNNNN.nc` | one snapshot of the FIELDS class per file |
+| `statistics.nc` | STATISTICS class with running moments and histogram counts |
+| `statistics_live.nc` | compact STATISTICS file for live plots |
 | `run.log` | runtime log: header, one progress line per snapshot, stop line, timing table |
 | `params.toml` | all parameters, as nested tables |
 
 ## Sampling
 
-Each class has its own period.
-It samples at the start time `t₀` and at the step nearest to each multiple `jP` of its period `P`.
+GLOBAL, SPECTRAL and FIELDS sample at the start time `t₀` and at the step nearest to each multiple `jP` of their period `P`.
 The multiples refer to `t = 0`, so a restart keeps the sampling times.
+STATISTICS samples after time steps and stores the last period index as `last_index` for continuation.
+It also triggers a snapshot at the end of each run segment. See [Increment and circulation statistics](statistics.md) for the sampling and storage rules.
 
 ## `global.nc`
 
@@ -57,7 +60,8 @@ Use a fresh statistics file for the new run identity.
 The table `run` holds the driver settings: `scheme`, `integrating_factor`, `Δt`, `n_check`, `C_stop`, `max_walltime`, `profile` and `<CLASS>_period`.
 It holds scalar values only; arrays and the forcing state are not in it.
 
-Each `.nc` file carries the same table as global attributes.
+Each `.nc` file records the parameter table as global attributes when the writer creates it.
+After a forcing switch, an existing GLOBAL or SPECTRAL file can retain its original parameters.
 The attribute name joins the keys with `_` (`model_eos_cs`, `run_Δt`, `forcing_seed`).
 Booleans are stored as 0 or 1.
 Each file also has the attributes `output_class` and `period` (not for FIELDS).

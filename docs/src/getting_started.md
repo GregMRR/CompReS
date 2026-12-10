@@ -19,16 +19,17 @@ The values `Nx = Ny = 512` and `t_end = 10.0` give a production run; for a first
 ```julia
 using CompReS
 
-grid    = Grid(; Lx = 2π, Ly = 2π, Nx = 512, Ny = 512, T = Float64, backend = CPU())
+backend = CPU()
+grid    = Grid(; Lx = 2π, Ly = 2π, Nx = 512, Ny = 512, T = Float64, backend)
 model   = Compressible(; eos = Isothermal(cs = 10.0), μ = 1e-4, ζ = 0.0, κ = 0.0,
                          large_scale = LargeScaleDissipation(α = 0.1, m = 0))
 forcing = OUForcing(grid, band(4, 6); ε = 1.0, τ_f = 0.05, seed = 1)
+outputs = (GLOBAL = Output(period = 0.01),
+           SPECTRAL = Output(period = 0.1),
+           FIELDS = Output(period = 1.0))
 
 sim = Simulation(grid, model; forcing, scheme = RK4(), integrating_factor = true, Δt = 1e-4,
-                 outputs = (GLOBAL   = Output(period = 0.01),
-                            SPECTRAL = Output(period = 0.1),
-                            FIELDS   = Output(period = 1.0)),
-                 outdir = "runs/example", max_walltime = 23.5 * 3600)
+                 outputs, outdir = "runs/example", max_walltime = 23.5 * 3600)
 
 set_initial_condition!(sim, random_velocity(grid; spectrum = k -> k^4 * exp(-k^2 / 8),
                                             E_kin = 0.5, seed = 2))
@@ -39,10 +40,7 @@ To restart, build the same `Simulation` again and read a snapshot:
 
 ```julia
 sim = Simulation(grid, model; forcing, scheme = RK4(), integrating_factor = true, Δt = 1e-4,
-                 outputs = (GLOBAL   = Output(period = 0.01),
-                            SPECTRAL = Output(period = 0.1),
-                            FIELDS   = Output(period = 1.0)),
-                 outdir = "runs/example", max_walltime = 23.5 * 3600)
+                 outputs, outdir = "runs/example", max_walltime = 23.5 * 3600)
 restart!(sim, "runs/example/fields/snap_000010.nc")
 run!(sim; t_end = 20.0)
 ```
@@ -57,7 +55,9 @@ restart!(sim, "runs/example/fields/snap_000010.nc"; upscale = true)
 run!(sim; t_end = 30.0)
 ```
 
-Upscaling copies the Fourier modes of the snapshot to the new grid and sets the new modes to zero; a coarser grid truncates them. The time, the step and the snapshot numbering continue. The new `Simulation` sets the parameters, for example a smaller viscosity; the output files record them, plus the source snapshot under `upscaled_from`. A different forcing seed, type or number of forced modes gives a warning, not an error. The `outdir` must not hold output of another grid size.
+Upscaling copies Fourier modes to the new grid and sets new modes to zero. A coarser grid drops modes outside its truncation.
+The time, step and snapshot numbering continue. Output files record the new `Simulation` parameters and the source snapshot under `upscaled_from`.
+The `outdir` must be free of output from other grid sizes. See [`read_snapshot!`](@ref) for forcing compatibility rules.
 
 The script was run at `N = 32` with `t_end = 0.2`, followed by a restart from `snap_000000.nc` and `run!(sim; t_end = 0.3)`.
 It needs no change from the target script.
@@ -109,7 +109,7 @@ Use `τ_r = Inf` to let the phases evolve throughout the run.
 - `scheme`: the Runge-Kutta scheme, `Euler()`, `RK2()`, `SSPRK3()` or `RK4()`.
 - `integrating_factor`: when `true`, the step integrates the linear terms exactly (Lawson form).
 - `Δt`: the time step. It has no default.
-- `outputs`: one `Output(period = …)` per output class. A class that is absent writes no file. See [Output format](output.md).
+- `outputs`: one `Output(period = …)` per GLOBAL, SPECTRAL or FIELDS class you want to sample. Use `StatisticsOutput` for STATISTICS. See [Output format](output.md).
 - `outdir`: the run directory. It has no default. A new run throws an `ArgumentError` if `outdir` already holds output files; pass `overwrite = true` to delete them.
 - `max_walltime`: wall-clock limit in seconds. At the limit, `run!` writes a snapshot and returns.
 

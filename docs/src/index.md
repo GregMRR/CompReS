@@ -13,6 +13,7 @@ There is no input-file format.
 - [Getting started](getting_started.md): one complete run script, with each argument explained, and the restart line.
 - [Equations and conventions](equations.md): the two models, the FFT normalisation, the truncation and the shells.
 - [Output format](output.md): the files of a run and how to read them from Julia and Python.
+- [Increment and circulation statistics](statistics.md): how to configure, collect, and read statistics.
 - [Tests and GPU](tests_and_gpu.md): test tiers, commands, and how to run on NVIDIA and AMD GPUs.
 - [API reference](api.md): every documented symbol of the package.
 - [Architecture decision records](adr.md): the design decisions, in chronological order.
