@@ -117,6 +117,11 @@ Items without a specification. Each names the cost or defect, the proposed chang
 - Change: store the field extrema in the snapshot attributes, or build the `Transforms` once per call.
 - Source: WP-15 report, `src/plotting.jl`.
 
+### Resolve the export clashes with Makie and CUDA
+- Defect: CompReS exports `band`, which Makie (CairoMakie, GLMakie) also exports, and a script that loads CUDA and Makie gets an ambiguous `record`. With `using CompReS, CairoMakie`, a call `band(1, 2)` throws an `UndefVarError`; `examples/learning_incompressible/learn_visualize.jl` writes `CompReS.band` and `using CUDA: CUDA, CUDABackend` to work around both.
+- Change: rename or stop exporting the clashing names (for example `forcing_band`, or `band` only through `CompReS.band`), check the other exports against Makie, Plots and CUDA, and add a test that loads them together.
+- Source: learning scripts, 2026-12-11.
+
 ## Done
 
 Format: `N. Title — commit or date — ADRs — plan file (if any)`. Items 0 to 17 are the work packages of the build roadmap, `design/origin/ROADMAP-build.md`; its reviews are in `design/reviews/roadmap/`.
