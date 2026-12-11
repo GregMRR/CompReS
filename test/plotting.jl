@@ -149,6 +149,17 @@ function run_tests(backend)
                 @test RGB(gradient[0.18]) ≈ RGB(124 / 255, 157 / 255, 150 / 255)
                 @test RGB(gradient[0.5]) ≈ RGB(30 / 255, 31 / 255, 41 / 255)
                 @test RGB(gradient[0.8]) ≈ RGB(219 / 255, 19 / 255, 167 / 255)
+                snapshot = joinpath(dir, "fields", "snap_000000.nc")
+                (; values) = CompReS.snapshot_field(snapshot, :omega)
+                pixels = plot_field(snapshot; pixels = true, library)
+                @test size(pixels) == reverse(size(values))
+                limit = maximum(abs, values)
+                expected = [gradient[0.5 + values[i, j] / (2 * limit)]
+                            for j in reverse(axes(values, 2)), i in axes(values, 1)]
+                @test all(isapprox.(pixels, expected))
+                png = joinpath(dir, "pixels.png")
+                CairoMakie.save(png, pixels)
+                @test size(CairoMakie.Makie.FileIO.load(png)) == size(pixels)
                 @test plot_spectrum(joinpath(dir, "spectral.nc"); names = (:E_kin_inc_k,), time = 0.05, library) isa
                       figure_type
                 @test plot_global(dir; library) isa figure_type

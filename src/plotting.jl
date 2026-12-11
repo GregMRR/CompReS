@@ -15,7 +15,7 @@ function loaded_library()
 end
 
 """
-    plot_field(path; field = :omega, library) -> figure
+    plot_field(path; field = :omega, pixels = false, library) -> figure or image
 
 Plot one physical-space field of a FIELDS snapshot as a colour map over the grid points, with the time of the
 snapshot in the title. `path` is a snapshot file `snap_NNNNNN.nc` or an output directory; for an output
@@ -30,9 +30,14 @@ which the function computes spectrally from `ux` and `uy` on the CPU (specificat
 values of both signs gets a colour range symmetric about zero. Vorticity uses the enstrophy-cascade
 Cyberpunk palette, with teal for negative values, dark grey for zero and magenta for positive values.
 
-The keyword `library` selects the plotting extension: `:Makie` (loaded by `using CairoMakie` or `using
-GLMakie`) returns a `Makie.Figure`, `:Plots` (loaded by `using Plots`) returns a `Plots.Plot`. The default is
-the only loaded extension; the function throws an `ArgumentError` when none or both are loaded.
+Set `pixels = true` to return a colour matrix with one pixel per grid point and rows ordered from largest
+to smallest `y`. Save this matrix directly to PNG, for example with
+`CairoMakie.save("field.png", plot_field(path; pixels = true, library = :Makie))`.
+The image uses the field plot's colour scale. Use the snapshot data for numerical analysis.
+
+The keyword `library` selects the plotting extension. With `pixels = false`, `:Makie` returns a
+`Makie.Figure` and `:Plots` returns a `Plots.Plot`. Load Makie through CairoMakie or GLMakie. The
+default is the only loaded extension. The function throws an `ArgumentError` when none or both are loaded.
 """
 plot_field(path; library::Symbol = loaded_library(), kwargs...) = plot_field(Val(library), path; kwargs...)
 
@@ -211,6 +216,15 @@ function cyberpunk_gradient(cgrad, RGB)
               RGB(0x5a / 255, 0x0d / 255, 0x4a / 255), RGB(0xdb / 255, 0x13 / 255, 0xa7 / 255),
               RGB(0xed / 255, 0x87 / 255, 0x96 / 255), RGB(1.0, 0.9, 0.95)]
     return cgrad(colors, [0.0, 0.18, 0.38, 0.5, 0.62, 0.8, 0.92, 1.0])
+end
+
+field_colormap(field, symmetric, cyberpunk) = field === :omega ? cyberpunk : symmetric ? :balance : :viridis
+
+# Map samples directly to image pixels, with the largest y coordinate at the top.
+function field_pixels(values, range, colormap, cgrad)
+    gradient = colormap isa Symbol ? cgrad(colormap) : colormap
+    first(range) == last(range) && return fill(gradient[0.5], reverse(size(values)))
+    return [get(gradient, values[i, j], range) for j in reverse(axes(values, 2)), i in axes(values, 1)]
 end
 
 # Use a range symmetric about zero for vorticity and for other fields that take both signs.

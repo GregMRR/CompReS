@@ -30,6 +30,8 @@ mkpath(outdir)
 # plot_field(path; field = :omega | :ux | :uy) draws the last snapshot of a directory, or the given file.
 snaps = sort(filter(endswith(".nc"), readdir(joinpath(rundir, "fields"); join = true)))
 save(joinpath(outdir, "A1_plot_field.png"), plot_field(snaps[end]; field = :omega))
+# Save at grid resolution with one pixel per grid point.
+save(joinpath(outdir, "A1_pixels.png"), plot_field(snaps[end]; field = :omega, pixels = true))
 
 # ---------------------------------------------------------------------------------------------------------
 # A2. A heatmap made by hand: vorticity by FFT, colour range, colour map, resolution

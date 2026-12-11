@@ -5,16 +5,16 @@ module CompReSMakieExt
 using Makie
 using CompReS
 using CompReS: output_file, snapshot_file, snapshot_field, color_range, read_spectra, record_index, log_values,
-    read_global, panel_layout, animation_data, statistics_plot_data, start_watch, cyberpunk_gradient
+    read_global, panel_layout, animation_data, statistics_plot_data, start_watch, cyberpunk_gradient,
+    field_colormap, field_pixels
 
 const CYBERPUNK = cyberpunk_gradient(Makie.cgrad, Makie.RGBf)
 
 # Colour map of `values` over the grid points `x`, `y` in the grid position `position`, with a colour bar.
 # `values` and `title` may be observables.
-function field_panel!(position, x, y, values, (range, symmetric), field, title)
+function field_panel!(position, x, y, values, range, colormap, field, title)
     ax = Axis(position[1, 1]; xlabel = "x", ylabel = "y", aspect = DataAspect(), title)
-    colormap = field === :omega ? CYBERPUNK : symmetric ? :balance : :viridis
-    hm = heatmap!(ax, x, y, values; colorrange = range, colormap)
+    hm = heatmap!(ax, x, y, values; colorrange = range, colormap, interpolate = false)
     Colorbar(position[1, 2], hm; label = string(field))
     return ax
 end
@@ -28,11 +28,13 @@ function spectrum_axis(position, k_max, title)
     return ax
 end
 
-function CompReS.plot_field(::Val{:Makie}, path; field::Symbol = :omega)
+function CompReS.plot_field(::Val{:Makie}, path; field::Symbol = :omega, pixels::Bool = false)
     (; x, y, values, t) = snapshot_field(snapshot_file(path), field)
+    range, symmetric = color_range(field, extrema(values)...)
+    colormap = field_colormap(field, symmetric, CYBERPUNK)
+    pixels && return field_pixels(values, range, colormap, Makie.cgrad)
     fig = Figure()
-    field_panel!(fig[1, 1], x, y, values, color_range(field, extrema(values)...), field,
-                 "$field, t = $(round(t; sigdigits = 4))")
+    field_panel!(fig[1, 1], x, y, values, range, colormap, field, "$field, t = $(round(t; sigdigits = 4))")
     return fig
 end
 
@@ -64,7 +66,9 @@ function CompReS.animate_snapshots(::Val{:Makie}, outdir, file; field::Symbol = 
     data = animation_data(outdir, field, spectrum, decades)
     frame = Observable(snapshot_field(first(data.files), field))
     fig = Figure(; size = isnothing(spectrum) ? (600, 500) : (1100, 500))
-    field_panel!(fig[1, 1], frame[].x, frame[].y, lift(f -> f.values, frame), data.colors, field,
+    range, symmetric = data.colors
+    colormap = field_colormap(field, symmetric, CYBERPUNK)
+    field_panel!(fig[1, 1], frame[].x, frame[].y, lift(f -> f.values, frame), range, colormap, field,
                  lift(f -> "$field, t = $(round(f.t; sigdigits = 4))", frame))
     if !isnothing(spectrum)
         s = data.spectra
