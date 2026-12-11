@@ -36,6 +36,7 @@ Data flow of a run: `Simulation` (`src/simulation.jl`) builds a `Problem` (grid,
 - `src/plotting.jl` - stubs and file readers of the plotting functions; `ext/` holds the Makie and Plots drawing code (ADR-0029).
 - `benchmark/` - its own environment; `results/<machine>.toml` per machine (ADR-0030).
 - `test/acceptance/` - user-inspected runs and `RESULTS.md`; `test/nonblocking/` - reported, not asserted.
+- `examples/learning_incompressible/` - its own environment; learning scripts for the incompressible model: `learn_run.jl` (a commented run with every option) and `learn_analysis.jl` (analysis of saved data). Outputs go to `runs/learning/`.
 - `design/` - design record: ADRs, plans, reviews, origin (see "Work plan").
 - `runs/` - simulation output, ignored by git.
 
