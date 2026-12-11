@@ -64,6 +64,7 @@ function run_tests(backend)
                 # nonlinear term changes it, so the check uses snapshot 0.
                 (; x, y, values) = CompReS.snapshot_field(joinpath(dir, "fields", "snap_000000.nc"), :omega)
                 @test values ≈ [-cos(yj) + 2cos(2xi) for xi in x, yj in y] atol = 1e-12
+                @test CompReS.color_range(:omega, 0.0, 0.0) == ((-1.0, 1.0), true)
             end
         end
         @testset "both extensions loaded: library is required" begin
@@ -127,10 +128,27 @@ function run_tests(backend)
             figure_type = library === :Makie ? CairoMakie.Figure : Plots.Plot
             mktempdir() do dir
                 tiny_run(dir; compressible)
-                @test plot_field(dir; library) isa figure_type
+                field_plot = plot_field(dir; library)
+                @test field_plot isa figure_type
                 @test plot_field(joinpath(dir, "fields", "snap_000001.nc"); field = :ux, library) isa figure_type
                 compressible && (@test plot_field(dir; field = :rho, library) isa figure_type)
-                @test plot_spectrum(dir; library) isa figure_type
+                spectrum_plot = plot_spectrum(dir; library)
+                @test spectrum_plot isa figure_type
+                if library === :Makie
+                    heatmap = only(p for p in first(field_plot.content).scene.plots if p isa CairoMakie.Heatmap)
+                    gradient = heatmap.colormap[]
+                    RGB = CairoMakie.RGBf
+                    axis = first(spectrum_plot.content)
+                    @test axis.xminorticksvisible[] && axis.yminorticksvisible[]
+                    @test axis.xminorticks[].n == axis.yminorticks[].n == 9
+                else
+                    gradient = first(field_plot.series_list)[:fillcolor]
+                    RGB = Plots.RGB{Float32}
+                    @test spectrum_plot[1][:xaxis][:minorticks] == spectrum_plot[1][:yaxis][:minorticks] == 9
+                end
+                @test RGB(gradient[0.18]) ≈ RGB(124 / 255, 157 / 255, 150 / 255)
+                @test RGB(gradient[0.5]) ≈ RGB(30 / 255, 31 / 255, 41 / 255)
+                @test RGB(gradient[0.8]) ≈ RGB(219 / 255, 19 / 255, 167 / 255)
                 @test plot_spectrum(joinpath(dir, "spectral.nc"); names = (:E_kin_inc_k,), time = 0.05, library) isa
                       figure_type
                 @test plot_global(dir; library) isa figure_type

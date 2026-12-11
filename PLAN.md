@@ -148,3 +148,4 @@ Format: `N. Title — commit or date — ADRs — plan file (if any)`. Items 0 t
 19. Scaling benchmark and its docs figures — 2026-11-26 — ADR-0032
 20. Increment and circulation statistics — 2026-12-08 — ADR-0033, 0034, 0035 — `design/plans/statistics.md` (user check `statistics_live` pending in `test/acceptance/RESULTS.md`)
 21. Fixed-amplitude forcing — 2026-12-10 — ADR-0036 — `design/plans/fixed-amplitude-forcing.md`
+22. Vorticity palette and spectrum ticks — 2026-03-26 — ADR-0037

@@ -195,3 +195,8 @@ The storage modes of a statistics file: running sums and counts only; plus per-s
 
 **Run identity**:
 The UUID `run_id` that a new run creates and a plain restart keeps (ADR-0034).
+
+## Plotting
+
+**Cyberpunk palette**:
+The colour gradient from the enstrophy-cascade project, with teal for negative vorticity, dark grey for zero and magenta for positive vorticity.

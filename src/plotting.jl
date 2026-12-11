@@ -27,7 +27,8 @@ snapshot (`:ux`, `:uy`, and `:rho` in the compressible model) or `:omega`, the v
 ```
 
 which the function computes spectrally from `ux` and `uy` on the CPU (specification, Conventions). A field with
-values of both signs gets a colour range symmetric about zero.
+values of both signs gets a colour range symmetric about zero. Vorticity uses the enstrophy-cascade
+Cyberpunk palette, with teal for negative values, dark grey for zero and magenta for positive values.
 
 The keyword `library` selects the plotting extension: `:Makie` (loaded by `using CairoMakie` or `using
 GLMakie`) returns a `Makie.Figure`, `:Plots` (loaded by `using Plots`) returns a `Plots.Plot`. The default is
@@ -42,7 +43,7 @@ Plot shell spectra of a SPECTRAL file on log–log axes against the shell centre
 at the largest retained wavenumber ``k_{\\max}``. `path` is a file `spectral.nc` or an output directory. `names`
 are the spectra to plot; `nothing` selects every variable of the file whose coordinate is `shell_k`. `time`
 selects the record nearest to that time; `nothing` selects the last record. The axes leave out the shell
-``k = 0`` and every value that is not positive.
+``k = 0`` and every value that is not positive. Both log axes show minor ticks.
 
 The function throws an `ArgumentError` for a name that is not in the file or whose coordinate is `shell_edge`
 (a flux, which takes both signs).
@@ -203,10 +204,23 @@ function snapshot_field(path, field::Symbol)
     end
 end
 
-# Colour range of the extrema `(lo, hi)`: symmetric about zero when the values take both signs.
+# Gradient from scripts/picture.jl in the enstrophy-cascade project.
+function cyberpunk_gradient(cgrad, RGB)
+    colors = [RGB(0.82, 1.0, 0.97), RGB(0x7c / 255, 0x9d / 255, 0x96 / 255),
+              RGB(0x2b / 255, 0x4f / 255, 0x57 / 255), RGB(0x1e / 255, 0x1f / 255, 0x29 / 255),
+              RGB(0x5a / 255, 0x0d / 255, 0x4a / 255), RGB(0xdb / 255, 0x13 / 255, 0xa7 / 255),
+              RGB(0xed / 255, 0x87 / 255, 0x96 / 255), RGB(1.0, 0.9, 0.95)]
+    return cgrad(colors, [0.0, 0.18, 0.38, 0.5, 0.62, 0.8, 0.92, 1.0])
+end
+
+# Use a range symmetric about zero for vorticity and for other fields that take both signs.
 # The second value tells whether the range is symmetric.
-function color_range(lo, hi)
-    lo < 0 < hi && return (-max(-lo, hi), max(-lo, hi)), true
+function color_range(field, lo, hi)
+    if field === :omega || lo < 0 < hi
+        limit = max(abs(lo), abs(hi))
+        iszero(limit) && (limit = one(limit))
+        return (-limit, limit), true
+    end
     return (lo, hi), false
 end
 
@@ -256,7 +270,7 @@ function animation_data(outdir, field, spectrum, decades)
     files = snapshot_files(outdir)
     lo, hi = mapreduce(f -> extrema(snapshot_field(f, field).values), ((a, b), (c, d)) -> (min(a, c), max(b, d)),
                        files)
-    colors = color_range(lo, hi)
+    colors = color_range(field, lo, hi)
     isnothing(spectrum) && return (; files, colors, spectra = nothing)
     spectra = read_spectra(output_file(outdir, "spectral.nc"), (spectrum,))
     values = last(only(spectra.spectra))

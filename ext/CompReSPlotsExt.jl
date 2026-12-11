@@ -5,26 +5,28 @@ module CompReSPlotsExt
 using Plots
 using CompReS
 using CompReS: output_file, snapshot_file, snapshot_field, color_range, read_spectra, record_index, log_values,
-    read_global, panel_layout, animation_data
+    read_global, panel_layout, animation_data, cyberpunk_gradient
 
-colormap(symmetric) = symmetric ? :balance : :viridis
+const CYBERPUNK = cyberpunk_gradient(Plots.cgrad, Plots.RGB{Float32})
 
 # Colour map of `values` (size (x, y)) over the grid points `x`, `y`; Plots takes the matrix as (y, x).
-function field_plot(x, y, values, (range, symmetric), title)
-    return heatmap(x, y, permutedims(values); clims = range, c = colormap(symmetric), aspect_ratio = :equal,
+function field_plot(x, y, values, (range, symmetric), field, title)
+    colormap = field === :omega ? CYBERPUNK : symmetric ? :balance : :viridis
+    return heatmap(x, y, permutedims(values); clims = range, c = colormap, aspect_ratio = :equal,
                    xlims = (x[1], x[end]), ylims = (y[1], y[end]), xlabel = "x", ylabel = "y", title)
 end
 
 # Log–log plot of shell spectra with a vertical line at k_max.
 function spectrum_plot(k_max, title)
-    p = plot(; xscale = :log10, yscale = :log10, xlabel = "k", ylabel = "spectrum", title)
+    p = plot(; xscale = :log10, yscale = :log10, xlabel = "k", ylabel = "spectrum", minorticks = 9, title)
     vline!(p, [k_max]; color = :gray, linestyle = :dash, label = "k_max")
     return p
 end
 
 function CompReS.plot_field(::Val{:Plots}, path; field::Symbol = :omega)
     (; x, y, values, t) = snapshot_field(snapshot_file(path), field)
-    return field_plot(x, y, values, color_range(extrema(values)...), "$field, t = $(round(t; sigdigits = 4))")
+    return field_plot(x, y, values, color_range(field, extrema(values)...), field,
+                      "$field, t = $(round(t; sigdigits = 4))")
 end
 
 function CompReS.plot_spectrum(::Val{:Plots}, path; names = nothing, time::Union{Nothing,Real} = nothing)
@@ -50,7 +52,7 @@ function CompReS.animate_snapshots(::Val{:Plots}, outdir, file; field::Symbol = 
     animation = Animation()
     for snapshot in data.files
         (; x, y, values, t) = snapshot_field(snapshot, field)
-        p = field_plot(x, y, values, data.colors, "$field, t = $(round(t; sigdigits = 4))")
+        p = field_plot(x, y, values, data.colors, field, "$field, t = $(round(t; sigdigits = 4))")
         if !isnothing(spectrum)
             s = data.spectra
             i = record_index(s.time, t)
